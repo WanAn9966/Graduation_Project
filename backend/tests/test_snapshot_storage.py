@@ -89,6 +89,39 @@ def test_summary_counts_each_table_once_and_excludes_eval_and_other_work(classro
 
 
 @pytest.mark.parametrize("change", [
+    "DELETE FROM answer WHERE snap_id = :snap AND sub_id = 'B01' AND point_id = 'Q1'",
+    "UPDATE answer SET value_num = 8 WHERE snap_id = :snap AND sub_id = 'B01' AND point_id = 'Q1'",
+    "UPDATE answer SET process = 'secret' WHERE snap_id = :snap AND sub_id = 'B01' AND point_id = 'Q2'",
+    "UPDATE point SET standard = 8 WHERE snap_id = :snap AND point_id = 'Q1'",
+    "UPDATE point SET methods = NULL WHERE snap_id = :snap AND point_id = 'Q2'",
+    "INSERT INTO point VALUES (:snap, 'extra', 'Q1', 'K01', 5, 1, NULL)",
+    "INSERT INTO submission VALUES (:snap, 'extra', 'S04', 'U02')",
+    """UPDATE snapshot SET source = jsonb_set(source, '{submission_ids}', '["B02","B01","B03"]')
+       WHERE snap_id = :snap""",
+    "UPDATE snapshot SET source = source - 'packet_digest' WHERE snap_id = :snap",
+    """UPDATE snapshot SET manifest = jsonb_set(manifest, '{points}', '"secret"')
+       WHERE snap_id = :snap""",
+])
+def test_corrupt_snapshot_rejected_without_echoing_inputs(classroom, m01, packet, change):
+    snap = save(classroom, m01, packet)
+    assert classroom.execute(text(change), {"snap": snap}).rowcount == 1
+    with pytest.raises(ImportFault) as exc:
+        load_snapshot(classroom, "W01", snap)
+    assert "secret" not in str(exc.value)
+
+
+def test_internal_snapshot_keeps_manifest_order_then_unlisted_submissions(classroom, m01, packet):
+    m01.submissions_complete = False
+    m01.submitted = m01.submitted[1:2]
+    packet.submissions.reverse()
+    snap = save(classroom, m01, packet)
+    batch = load_snapshot(classroom, "W01", snap)
+    assert list(batch.students) == ["B02", "B03", "B01"]
+    assert list(batch.answers) == [(sub, pid) for sub in batch.students for pid in batch.points]
+    assert batch.check_level == "internal" and batch.unsubmitted is None
+
+
+@pytest.mark.parametrize("change", [
     "UPDATE member SET student_code = 'S04' WHERE user_id = 'U01'",
     "UPDATE member SET enabled = false WHERE user_id = 'U01'",
 ])

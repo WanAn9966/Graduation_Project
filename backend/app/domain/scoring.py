@@ -26,13 +26,13 @@ def numeric_basis(blank: bool, matched: bool) -> str:
     return "已作答，数值与标准值不相等，按本项零分计。"
 
 
+def score_point(batch: ValidBatch, key: Key) -> InitialMark:
+    answer, point = batch.answers[key], batch.points[key[1]]
+    blank = answer.status == "blank"
+    matched = not blank and answer.value_num == point.standard
+    earned = point.max_score if matched else Decimal(0)
+    return InitialMark(*key, earned, numeric_basis(blank, matched))
+
+
 def score(batch: ValidBatch) -> list[InitialMark]:
-    marks = []
-    for (sub_id, point_id), answer in batch.answers.items():
-        point = batch.points[point_id]
-        blank = answer.status == "blank"
-        matched = not blank and answer.value_num == point.standard
-        earned = point.max_score if matched else Decimal(0)
-        basis = numeric_basis(blank, matched)
-        marks.append(InitialMark(sub_id, point_id, earned, basis))
-    return marks
+    return [score_point(batch, key) for key in batch.answers]

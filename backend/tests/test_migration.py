@@ -11,14 +11,59 @@ def test_upgrade_downgrade_and_rebuild(db_engine, migration_config):
     def tables():
         return set(inspect(db_engine).get_table_names()) - {"alembic_version"}
 
-    expected = {
+    inputs = {
         "member", "assignment", "snapshot", "point", "submission", "answer", "command_receipt",
     }
-    assert tables() == expected
-    command.downgrade(migration_config, "base")
+    expected = inputs | {"analysis_run", "mark"}
+    command.downgrade(migration_config, "001")
     try:
-        assert not tables()
+        assert tables() == inputs
+        with db_engine.begin() as db:
+            snap = make_snapshot(db)
+            db.execute(text("""
+                INSERT INTO command_receipt (actor_id, request_id, action, target, params_digest,
+                                             http_status, result)
+                VALUES ('m-t', 'import-1', 'import', 'm-w', 'digest', 201, '{"saved": true}')
+            """))
+        command.upgrade(migration_config, "head")
+        assert tables() == expected
+        with db_engine.begin() as db:
+            first = db.scalar(text(RUN), dict(snap=snap, request="first"))
+            db.execute(text(RUN), dict(snap=snap, request="different-run"))
+            other = db.scalar(text(RUN), dict(snap=snap, request="different-action"))
+            for actor, request, action, run in [
+                ("m-t", "first", "start", first),
+                ("m-other", "first", "start", first),
+                ("m-t", "different-request", "start", first),
+                ("m-t", "different-run", "start", first),
+                ("m-t", "different-action", "publish", other),
+            ]:
+                db.execute(text("""
+                    INSERT INTO command_receipt (actor_id, request_id, action, target, params_digest,
+                                                 http_status, result)
+                    VALUES (:actor, :request, :action, :target, 'digest', 202,
+                            jsonb_build_object('run_id', CAST(:run AS text)))
+                """), dict(actor=actor, request=request, action=action, target=str(snap), run=run))
+        command.downgrade(migration_config, "001")
+        assert tables() == inputs
+        with db_engine.connect() as db:
+            assert db.scalar(text("SELECT manifest_id FROM snapshot WHERE snap_id = :snap"),
+                             dict(snap=snap)) == "M"
+            assert db.scalar(text("""
+                SELECT result FROM command_receipt WHERE actor_id = 'm-t' AND request_id = 'import-1'
+            """)) == {"saved": True}
+        command.upgrade(migration_config, "head")
+        with db_engine.connect() as db:
+            assert db.scalar(text(RUN), dict(snap=snap, request="replacement")) == first
+            assert set(db.execute(text("""
+                SELECT actor_id, request_id FROM command_receipt WHERE actor_id IN ('m-t', 'm-other')
+            """))) == {
+                ("m-t", "import-1"), ("m-other", "first"), ("m-t", "different-request"),
+                ("m-t", "different-run"), ("m-t", "different-action"),
+            }
     finally:
+        command.downgrade(migration_config, "base")
+        assert not tables()
         command.upgrade(migration_config, "head")
     assert tables() == expected
 
@@ -213,3 +258,106 @@ def test_receipt_key_is_per_actor_across_commands(db):
     db.execute(text(receipt), dict(actor="m-u", action="import"))
     rejected(db, UniqueViolation, receipt, actor="m-t", action="publish")
     rejected(db, ForeignKeyViolation, receipt, actor="missing", action="import")
+
+
+RUN = """
+    INSERT INTO analysis_run (work_id, snap_id, actor_id, request_id, params, purpose, strategy,
+                              mode, state, step, done, total, progress_log, plan, versions)
+    VALUES ('m-w', :snap, 'm-t', :request, '{}', 'official', 'rule_only',
+            'off', 'queued', 'queued', 0, 2, '[]', '[]', '{}')
+    RETURNING run_id
+"""
+
+
+def test_run_queue_and_history_indexes(db):
+    indexes = {tuple(i["column_names"]): i for i in inspect(db).get_indexes("analysis_run")}
+    queue = indexes["created_at", "run_id"]
+    assert "'queued'" in queue["dialect_options"]["postgresql_where"]
+    assert ("snap_id", "created_at") in indexes
+    assert indexes["work_id", "snap_id", "run_id"]["unique"]
+
+
+def test_run_scope_request_and_experiment_pairing(db):
+    snap = make_snapshot(db)
+    first = db.scalar(text(RUN), dict(snap=snap, request="first"))
+    rejected(db, UniqueViolation, RUN, snap=snap, request="first")
+    db.execute(text("""
+        INSERT INTO assignment (work_id, class_id, course_code, title, teacher_id)
+        VALUES ('other', 'm-class', 'math', '另一作业', 'm-t')
+    """))
+    change = "UPDATE analysis_run SET {} WHERE run_id = :run"
+    for invalid in ("work_id = 'other'", "actor_id = 'missing'"):
+        rejected(db, ForeignKeyViolation, change.format(invalid), run=first)
+    for invalid in (
+        "purpose = 'unknown'", "purpose = 'experiment'", "pair_id = 'pair'", "reviewer_id = 'm-t'",
+        "mode = 'live'", "strategy = 'assisted'", "strategy = 'unknown'",
+        "strategy = 'assisted', mode = 'unknown'",
+    ):
+        rejected(db, CheckViolation, change.format(invalid), run=first)
+    pair = "purpose = 'experiment', pair_id = 'pair', reviewer_id = 'm-t'"
+    db.execute(text(change.format(pair)), dict(run=first))
+    rejected(db, ForeignKeyViolation, change.format("reviewer_id = 'missing'"), run=first)
+    second = db.scalar(text(RUN), dict(snap=snap, request="second"))
+    rejected(db, UniqueViolation, change.format(pair), run=second)
+    for mode in ("live", "replay"):
+        db.execute(text(change.format(pair + ", strategy = 'assisted', mode = :mode")),
+                   dict(run=second, mode=mode))
+
+
+def test_run_state_requires_consistent_times_progress_and_error(db):
+    snap = make_snapshot(db)
+    run = db.scalar(text(RUN), dict(snap=snap, request="first"))
+    change = "UPDATE analysis_run SET {} WHERE run_id = :run"
+    for invalid in (
+        "state = 'unknown'", "step = ' '", "total = 0", "done = 1", "started_at = now()",
+        "progress_log = 'null'", "params = 'null'", "plan = 'null'", "versions = 'null'",
+        "state = 'running'", "state = 'running', started_at = created_at - interval '1 second'",
+    ):
+        rejected(db, CheckViolation, change.format(invalid), run=run)
+    db.execute(text(change.format("state = 'running', started_at = now(), done = 1")), dict(run=run))
+    for invalid in (
+        "done = -1", "done = 3", "ended_at = now()", "error = '{}'",
+        "state = 'failed', ended_at = now()", "state = 'failed', error = '{}'",
+        "state = 'failed', ended_at = now(), error = 'null'",
+        "state = 'succeeded', done = 2", "state = 'succeeded', ended_at = now()",
+        "state = 'succeeded', ended_at = now(), done = 2, error = '{}'",
+        "state = 'succeeded', ended_at = started_at - interval '1 second', done = 2",
+    ):
+        rejected(db, CheckViolation, change.format(invalid), run=run)
+    with db.begin_nested() as attempt:
+        db.execute(text(change.format("state = 'failed', ended_at = now(), error = '{}'")), dict(run=run))
+        attempt.rollback()
+    db.execute(text(change.format("state = 'succeeded', ended_at = now(), done = 2")), dict(run=run))
+
+
+def test_mark_requires_run_and_answer_in_same_snapshot(db):
+    first = make_snapshot(db)
+    second = db.scalar(text(SNAPSHOT), dict(level="internal", dataset="dev"))
+    run = db.scalar(text(RUN), dict(snap=first, request="first"))
+    mark = """
+        INSERT INTO mark (run_id, snap_id, sub_id, point_id, score, basis, outcome, trace)
+        VALUES (:run, :snap, 'B', 'P', 0, '与标准值不符', 'manual', '{}')
+    """
+
+    def add_answer(snap):
+        db.execute(text(SUBMISSION), dict(snap=snap, sub="B", code="S", account="m-s"))
+        db.execute(text(POINT), dict(snap=snap, point="P", standard=1, maximum=1))
+        db.execute(text(ANSWER), dict(snap=snap, status="answered", raw="0", value=0, process=None))
+
+    add_answer(second)
+    rejected(db, ForeignKeyViolation, mark, snap=second, run=run)
+    rejected(db, ForeignKeyViolation, mark, snap=first, run=run)
+    add_answer(first)
+    db.execute(text(mark), dict(snap=first, run=run))
+    rejected(db, UniqueViolation, mark, snap=first, run=run)
+    change = "UPDATE mark SET {} WHERE run_id = :run"
+    for invalid in (
+        "score = -1", "score = 'NaN'", "score = 'Infinity'", "score = '-Infinity'", "basis = ' '",
+        "outcome = 'unknown'", "outcome = 'model'", "outcome = 'rule'", "candidate = '{}'",
+        "outcome = 'skip', candidate = '{}'", "outcome = 'rule', candidate = '[]'", "trace = 'null'",
+    ):
+        rejected(db, CheckViolation, change.format(invalid), run=run)
+    for outcome in ("skip", "rule", "model"):
+        candidate = None if outcome == "skip" else '{}'
+        db.execute(text(change.format("outcome = :outcome, candidate = CAST(:candidate AS jsonb)")),
+                   dict(run=run, outcome=outcome, candidate=candidate))

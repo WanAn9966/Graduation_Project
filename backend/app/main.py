@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import Engine
 from sqlalchemy.exc import OperationalError
 
-from .api import session, works
+from .api import runs, session, works
 from .db.base import configured_engine
 from .domain.imports import ImportFault
 from .services.imports import ImportProfile, read_profiles
@@ -33,6 +33,7 @@ def build_app(engine: Engine, auth: session.Auth, *,
     app.state.imports = {} if imports is None else imports
     app.include_router(session.router, prefix="/api")
     app.include_router(works.router, prefix="/api")
+    app.include_router(runs.router, prefix="/api")
 
     @app.exception_handler(RequestValidationError)
     async def invalid_input(request: Request, exc: RequestValidationError):

@@ -203,3 +203,40 @@ def import_ready(db, app, t01, m01):
     """))
     app.state.imports["W01"] = ImportProfile(manifest=m01, independent=True, dataset="demo")
     return t01
+
+
+@pytest.fixture
+def server(db_engine, auth_settings):
+    from app.main import build_app
+    from app.services.imports import read_profiles
+
+    with db_engine.begin() as db:
+        db.execute(text("""
+            INSERT INTO member (user_id,class_id,role,student_code) VALUES
+            ('T01','C01','teacher',NULL), ('T02','C01','teacher',NULL),
+            ('U01','C01','student','S01'), ('U02','C01','student','S02'),
+            ('U03','C01','student','S03')
+        """))
+        db.execute(text("""
+            INSERT INTO assignment (work_id,class_id,course_code,title,teacher_id)
+            VALUES ('W01','C01','STAT','描述统计','T01')
+        """))
+    try:
+        yield build_app(db_engine, auth_settings, imports=read_profiles(BACKEND / "demo-imports.json"))
+    finally:
+        with db_engine.begin() as db:
+            db.execute(text("DELETE FROM mark WHERE run_id IN "
+                            "(SELECT run_id FROM analysis_run WHERE work_id='W01')"))
+            db.execute(text("DELETE FROM analysis_run WHERE work_id='W01'"))
+            for table in ("answer", "submission", "point"):
+                db.execute(text(f"DELETE FROM {table} WHERE snap_id IN "
+                                "(SELECT snap_id FROM snapshot WHERE work_id='W01')"))
+            db.execute(text("DELETE FROM snapshot WHERE work_id='W01'"))
+            db.execute(text("DELETE FROM command_receipt WHERE actor_id IN ('T01','T02')"))
+            db.execute(text("DELETE FROM assignment WHERE work_id='W01'"))
+            db.execute(text("DELETE FROM member WHERE class_id='C01'"))
+
+
+@pytest.fixture
+def teacher(server, accounts):
+    yield from logged_in(server, accounts, "T01")

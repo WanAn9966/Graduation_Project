@@ -8,7 +8,9 @@ from pydantic import BaseModel
 from ..domain.imports import parse_command
 from ..services.access import Assignment, require_work, visible_works
 from ..services.imports import import_batch, matches_work
+from ..services.runs import RunSummary, latest_run
 from ..services.snapshots import SnapshotReceipt, snapshot_summary
+from .json_body import RawJson
 from .session import Actor, Database, get_actor, require_csrf
 
 router = APIRouter(prefix="/works")
@@ -31,11 +33,6 @@ def _import_teacher(work_id: str, actor: CurrentActor, db: Database,
     return actor
 
 
-async def _raw_json(request: Request) -> bytes:
-    # Reading raw bytes keeps duplicate keys visible to the same decoder as the CLI.
-    return await request.body()
-
-
 @router.post("/{work_id}/imports", status_code=201, openapi_extra={
     "requestBody": {"required": True, "content": {"application/json": {"schema": {
         "type": "object", "required": ["request_id", "packet"], "additionalProperties": False,
@@ -45,14 +42,8 @@ async def _raw_json(request: Request) -> bytes:
 })
 def post_import(work_id: str, db: Database, request: Request,
                 actor: Annotated[Actor, Depends(_import_teacher)],
-                body: Annotated[bytes, Depends(_raw_json)]) -> SnapshotReceipt:
-    if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
-        raise HTTPException(422, "请提交 JSON 对象")
-    try:
-        data = body.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        raise HTTPException(422, "作答包需要 UTF-8 编码") from None
-    command = parse_command(data)
+                body: RawJson) -> SnapshotReceipt:
+    command = parse_command(body)
     return import_batch(actor, work_id, command.request_id, command.packet,
                         db=db, profiles=request.app.state.imports)
 
@@ -60,6 +51,7 @@ def post_import(work_id: str, db: Database, request: Request,
 class Workspace(BaseModel):
     work: Assignment
     snapshot: SnapshotReceipt | None
+    latest_run: RunSummary | None
     capabilities: dict[str, bool]
 
 
@@ -71,7 +63,8 @@ def workspace(work_id: str, actor: CurrentActor, db: Database, request: Request,
     if snap_id is not None and snapshot is None:
         raise HTTPException(404, "未找到本作业的快照")
     profile = request.app.state.imports.get(work_id)
-    return Workspace(work=work, snapshot=snapshot, capabilities={
+    latest = latest_run(db, work_id, int(snapshot.snap_id)) if snapshot is not None else None
+    return Workspace(work=work, snapshot=snapshot, latest_run=latest, capabilities={
         "can_import": profile is not None and matches_work(profile, work),
         "can_adjust": actor.can_adjust,
     })

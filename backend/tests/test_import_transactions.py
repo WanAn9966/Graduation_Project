@@ -14,9 +14,8 @@ from app.api.session import Actor
 from app.domain.report import summarize, verify_scores
 from app.domain.scoring import score
 from app.main import build_app
-from app.services.imports import import_batch, read_profiles
+from app.services.imports import import_batch
 from app.services.snapshots import load_snapshot
-from conftest import BACKEND, logged_in
 
 
 pytestmark = pytest.mark.postgres
@@ -27,37 +26,6 @@ WORKSPACE = "/api/works/W01/workspace"
 def headers(user):
     return {"Origin": "https://testserver",
             "X-CSRF-Token": user.get("/api/session").json()["csrf_token"]}
-
-
-@pytest.fixture
-def server(db_engine, auth_settings):
-    with db_engine.begin() as db:
-        db.execute(text("""
-            INSERT INTO member (user_id,class_id,role,student_code) VALUES
-            ('T01','C01','teacher',NULL), ('T02','C01','teacher',NULL),
-            ('U01','C01','student','S01'), ('U02','C01','student','S02'),
-            ('U03','C01','student','S03')
-        """))
-        db.execute(text("""
-            INSERT INTO assignment (work_id,class_id,course_code,title,teacher_id)
-            VALUES ('W01','C01','STAT','描述统计','T01')
-        """))
-    try:
-        yield build_app(db_engine, auth_settings, imports=read_profiles(BACKEND / "demo-imports.json"))
-    finally:
-        with db_engine.begin() as db:
-            for table in ("answer", "submission", "point"):
-                db.execute(text(f"DELETE FROM {table} WHERE snap_id IN "
-                                "(SELECT snap_id FROM snapshot WHERE work_id='W01')"))
-            db.execute(text("DELETE FROM snapshot WHERE work_id='W01'"))
-            db.execute(text("DELETE FROM command_receipt WHERE actor_id IN ('T01','T02')"))
-            db.execute(text("DELETE FROM assignment WHERE work_id='W01'"))
-            db.execute(text("DELETE FROM member WHERE class_id='C01'"))
-
-
-@pytest.fixture
-def teacher(server, accounts):
-    yield from logged_in(server, accounts, "T01")
 
 
 def sizes(engine):
@@ -153,7 +121,8 @@ def test_restart_reads_frozen_summary_and_recomputes_without_profile(
         assert workspace["capabilities"]["can_import"] is False
         assert user.post(IMPORT, headers=headers(user), json=body).json() == saved
         assert user.post(IMPORT, headers=headers(user), json=body | {"request_id":"new"}).status_code == 409
-        assert set(workspace) == {"work", "snapshot", "capabilities"}
+        assert set(workspace) == {"work", "snapshot", "capabilities", "latest_run"}
+        assert workspace["latest_run"] is None
     with db_engine.connect() as db:
         receipt = db.execute(text("SELECT result FROM command_receipt")).scalar_one()
         assert receipt == saved

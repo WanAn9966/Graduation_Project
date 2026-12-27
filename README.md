@@ -2,7 +2,7 @@
 
 教师可以从班级统计定位到一道错题，核对学生原答和评分依据，修订后发布个人反馈。学生可以查看自己的作答、错因和练习建议。
 
-当前有三个独立入口。**T04 作业服务**通过 FastAPI 访问 PostgreSQL，提供会话、作业查询、作答导入、快照持久化及工作区恢复。**Python 判分内核**可从清单和原答计算真实结果。**四页交互原型 v0.3** 使用 Vue 3、ECharts、Lucide 和 Vite。默认打开 32 人模拟班，右上角可切换原始 3 人样例。每人 3 道题、4 个评分项。两个班级分别保留本次修改。分析轨迹使用预设结果回放。原型仍使用前端模拟数据，尚未与 Python 内核、数据库、真实身份和模型服务连接。
+当前有三个独立入口。**T05 作业服务**通过 FastAPI 访问 PostgreSQL，提供会话、作业查询、作答导入、快照持久化、只读试批和工作区恢复。单独的后台进程领取任务并提交可追溯的初判。**Python 判分内核**可从清单和原答计算真实结果。**四页交互原型 v0.3** 使用 Vue 3、ECharts、Lucide 和 Vite。默认打开 32 人模拟班，右上角可切换原始 3 人样例。每人 3 道题、4 个评分项。两个班级分别保留本次修改。分析轨迹使用预设结果回放。原型仍使用前端模拟数据，尚未与 Python 内核、数据库、真实身份和模型服务连接。
 
 ![教师工作台](output/preview/home.png)
 
@@ -26,7 +26,7 @@ $sample = "docs/superpowers/specs/examples/descriptive-statistics"
 
 ## 启动作业服务
 
-在仓库根目录用 PowerShell 配置上面的虚拟环境。需要 Docker 引擎和 PostgreSQL 16 镜像。开发库仅监听本机，以下示例使用 55432 端口。本地 API 已支持教师导入。线上部署、后台分析、Agent 和正式发布仍待接入。
+在仓库根目录用 PowerShell 配置上面的虚拟环境。需要 Docker 引擎和 PostgreSQL 16 镜像。开发库仅监听本机，以下示例使用 55432 端口。本地 API 已支持教师发起后台分析。线上部署、Agent 诊断和正式发布仍待接入。
 
 ### 第一次初始化
 
@@ -89,7 +89,57 @@ Invoke-RestMethod "$work/workspace?snap_id=$($saved.snap_id)" -WebSession $brows
 - `POST /api/works/{work_id}/imports` 接收 UTF-8 JSON，只有 `request_id` 和 `packet` 两个顶层字段。请求号 1–128 个非空白字符，packet 是完整的 mock-1 作答对象。不要上传清单、权限、分数或学生账号绑定。示例命令只适用于已知无重复键的样本，实际上传须保留原始 JSON 字段以便服务端检测重键。
 - 成功返回 201 和字符串 `snap_id`。M01 为 3 人、3 题、4 个评分点、12 条作答，其中 9 条已答、3 条未答。无效输入返回 422，写入失败整批回滚。请求号、登录者、作业和规范内容都相同则返回原结果；对象字段、提交和评分点排列顺序不影响去重。数值原文或过程改变必须换请求号，同号改包返回 409。新请求不会改写旧快照。
 - `GET /api/works/{work_id}/workspace` 仅任课教师可读，返回作业信息、导入与改分能力、最新成功导入的非实验快照计数。首次导入前 snapshot 为 null。可传 snap_id 查询原版本，越班、其他作业或不可见快照返回 404。工作区不返回原答、标准答案、他人的账号或模型记录。
-- 服务器内部用 [load_snapshot](backend/app/services/snapshots.py) 从已冻结的输入回读，复用评分内核核算。HTTP 导入只保存输入，本阶段不启动后台分析、不创建复核稿或发布报告。
+- 服务器内部用 [load_snapshot](backend/app/services/snapshots.py) 从已冻结的输入回读，复用评分内核核算。导入只保存输入，教师需要另行发起全批分析。
+
+## 试批、调度与追溯
+
+先按上节执行 `alembic upgrade head`，再启动 API。已运行过 001 的开发库可直接升级到 002，无需重新初始化账号。升级增加 `analysis_run` 和 `mark`，保留作答和历史快照。请勿对业务库降级，回退 002 会删除初判、运行和对应的启动收据。
+
+在另一个终端恢复同一数据库的私有 `ZHIXU_DATABASE_URL`，从仓库根目录启动单个[后台进程](backend/app/worker.py)。它不需要教师口令、签名密钥或导入配置。默认持续轮询，空队列每秒检查一次。添加 `--once` 可完成一次恢复检查并最多处理一项后退出。
+
+```powershell
+.\.venv\Scripts\python.exe -m backend.app.worker
+```
+
+以下示例在前面已登录并获得 `$saved` 的 PowerShell 7 终端运行。可先单独试批陈屿对应的 B02 第 1 题，再启动整份快照。试批结果可能含原答，请只在获授权的教师环境查看。
+
+```powershell
+$post = @{ WebSession = $browser; Method = "Post"; Headers = $headers; ContentType = "application/json" }
+$trial = @{ items = @(@{ sub_id = "B02"; point_id = "Q1" }) } | ConvertTo-Json -Depth 4
+Invoke-RestMethod "$origin/api/snapshots/$($saved.snap_id)/preview" @post -Body $trial
+
+$runBody = @{
+    request_id = [guid]::NewGuid().ToString()
+    snap_id = $saved.snap_id
+    purpose = "official"
+    strategy = "rule_only"
+    mode = "off"
+} | ConvertTo-Json
+$receipt = Invoke-RestMethod "$origin/api/runs" @post -Body $runBody
+$runUrl = "$origin/api/runs/$($receipt.run_id)"
+for ($i = 0; $i -lt 30; $i++) {
+    $run = Invoke-RestMethod $runUrl -WebSession $browser
+    $run | Select-Object run_id, snap_id, state, step, done, total, error
+    if ($run.state -in "succeeded", "failed") { break }
+    Start-Sleep -Seconds 1
+}
+$run.progress_log
+if ($run.state -eq "succeeded") {
+    $run.marks | Select-Object sub_id, point_id, status, score, max_score, basis, outcome
+    $run.report.by_concept
+}
+```
+
+| 接口或场景 | 执行规则 |
+| --- | --- |
+| `POST /api/snapshots/{s}/preview` | 只读。按提交号和评分点选取非空、不重复的作答集合。不会生成运行号、保存初判或影响正式统计。 |
+| `POST /api/runs` | 返回 202 和字符串编号。仅支持 demo/dev 的整批 official、rule_only、off。相同操作者原号原参返回最初的 queued 收据，当前进度以查询接口为准。同号异参返回 409，主动重跑换新号。 |
+| `GET /api/runs/{r}` | 状态从 queued 进入 running，终态为 succeeded 或 failed。返回计划、版本、步骤日志、时间及失败原因。只有成功时才返回逐项依据、停止原因和按提交号、知识点汇总的报告。 |
+| `GET /api/works/{w}/workspace` | `latest_run` 是所选快照最近一次正式运行的摘要，暂无运行时为 null。可传 `snap_id` 查旧快照。重跑不覆盖历史初判。 |
+| 排队超过 30 秒 | 上面的查询示例停止轮询，任务依然有效。检查进程和数据库连接，继续查询原编号。 |
+| 进程异常退出 | 原进程不能换连接续写。重新启动进程后，持锁者先将中断任务标为 failed，再处理下一项。核实原因后用新请求号重跑。 |
+
+**样本核验**　M01 应有 12 条初判，作业总分 18/30，已答 18/22，K2 已答得分率 83.3%。B01/Q2、B02/Q1 为已答失分项，标记 manual 等待教师判断。其余满分或未答项标记 skip，未答按 0 分计且排除在已答分母之外。当前无模型调用，不生成错因候选、复核稿或发布记录。
 
 ## 自动化验证
 

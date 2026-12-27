@@ -1,13 +1,12 @@
 """Freeze validated inputs in the caller's transaction and read them by assignment."""
 
 from decimal import Decimal
-from types import MappingProxyType
 
 from psycopg.types.json import Jsonb
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import Connection, text
 
-from ..domain.imports import Criterion, ImportFault, Manifest, Packet, Response, ValidBatch
+from ..domain.imports import ImportFault, Manifest, Packet, ValidBatch, validate
 from .receipts import packet_digest
 
 
@@ -119,40 +118,61 @@ def load_snapshot(db: Connection, work_id: str, snap_id: int) -> ValidBatch:
     if snapshot is None:
         raise ImportFault("未找到作业快照")
 
-    manifest = snapshot.manifest
-    questions = {q["question_id"]: q for q in manifest["questions"]}
-    criteria = {p.point_id: p for p in db.execute(text("""
-        SELECT point_id, question_id, concept_id, standard, max_score, methods
-        FROM point WHERE snap_id = :snap
-    """), params)}
-    points = {}
-    for raw in manifest["points"]:
-        p = criteria[raw["point_id"]]
-        q = questions[p.question_id]
-        methods = () if p.methods is None else tuple(
-            (m["concept_id"], m["description"]) for m in p.methods
-        )
-        points[p.point_id] = Criterion(
-            p.question_id, p.concept_id, q["prompt"], p.standard, p.max_score, methods,
-            raw["standard"], raw["max_score"], q["max_score"],
-        )
+    fault = "作业快照完整性校验失败"
+    source = snapshot.source
+    if not isinstance(source, dict) or not isinstance(source.get("submission_ids"), list):
+        raise ImportFault(fault)
+    order = source["submission_ids"]
     codes = dict(db.execute(text("""
         SELECT sub_id, student_code FROM submission WHERE snap_id = :snap
     """), params).all())
-    students = {sub: codes[sub] for sub in snapshot.source["submission_ids"]}
-    rows = db.execute(text("""
+    if not all(isinstance(sub, str) for sub in order) or set(order) != codes.keys():
+        raise ImportFault(fault)
+
+    answers = {sub: [] for sub in codes}
+    numbers = {}
+    for a in db.execute(text("""
         SELECT sub_id, point_id, status, raw_value, value_num, process
         FROM answer WHERE snap_id = :snap
-    """), params)
-    records = {(a.sub_id, a.point_id): Response(a.status, a.raw_value, a.value_num, a.process)
-               for a in rows}
-    answers = {(sub, pid): records[sub, pid] for sub in students for pid in points}
-    complete = snapshot.check_level == "independent"
-    return ValidBatch(
-        work_id, manifest["class_id"], snapshot.manifest_id, snapshot.rule_version,
-        snapshot.check_level, len(manifest["roster"]) - len(students) if complete else None,
-        MappingProxyType(students), MappingProxyType(points), MappingProxyType(answers),
-    )
+    """), params):
+        if a.sub_id not in answers:
+            raise ImportFault(fault)
+        answers[a.sub_id].append(dict(point_id=a.point_id, status=a.status,
+                                      raw_value=a.raw_value, process=a.process))
+        numbers[a.sub_id, a.point_id] = a.value_num
+
+    # Only source records the order of submissions absent from an incomplete manifest.
+    try:
+        manifest = Manifest.model_validate(snapshot.manifest)
+        packet = Packet(
+            work_id=work_id, manifest_id=snapshot.manifest_id,
+            schema_version=source["schema_version"], source=source["packet"],
+            submissions=[dict(sub_id=sub, student_code=codes[sub], answers=answers[sub])
+                         for sub in order],
+        )
+        batch = validate(manifest, packet, independent=snapshot.check_level == "independent")
+    except (KeyError, ValidationError, ImportFault):
+        raise ImportFault(fault) from None
+    if (source.get("manifest") != manifest.source or source.get("packet_digest") != packet_digest(packet)
+            or snapshot.rule_version != batch.rule_version or snapshot.check_level != batch.check_level
+            or order != list(batch.students)
+            or numbers != {key: answer.value_num for key, answer in batch.answers.items()}):
+        raise ImportFault(fault)
+
+    points = {p.point_id: p for p in db.execute(text("""
+        SELECT point_id, question_id, concept_id, standard, max_score, methods
+        FROM point WHERE snap_id = :snap
+    """), params)}
+    if points.keys() != batch.points.keys():
+        raise ImportFault(fault)
+    for pid, criterion in batch.points.items():
+        point = points[pid]
+        methods = [dict(concept_id=k, description=d) for k, d in criterion.methods]
+        if (point.question_id != criterion.question_id or point.concept_id != criterion.concept_id
+                or point.standard != criterion.standard or point.max_score != criterion.max_score
+                or point.methods != (methods if methods else None)):
+            raise ImportFault(fault)
+    return batch
 
 
 def snapshot_summary(db: Connection, work_id: str, snap_id: int | None = None) -> SnapshotReceipt | None:
