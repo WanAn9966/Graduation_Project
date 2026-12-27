@@ -1,0 +1,7 @@
+{
+  "W01": {
+    "file": "../docs/superpowers/specs/examples/descriptive-statistics/manifest.json",
+    "dataset": "demo",
+    "independent": true
+  }
+}

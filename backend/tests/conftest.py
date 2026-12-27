@@ -126,7 +126,7 @@ def db(db_engine):
             WITH batches AS (
                 INSERT INTO snapshot (work_id, manifest_id, rule_version, check_level, dataset,
                                       manifest, source, created_by)
-                SELECT work_id, 'M01', 'numeric-v1', 'independent', 'demo', '{}', '{}', teacher_id
+                SELECT work_id, 'M01', 'numeric-v1', 'independent', 'demo', jsonb_build_object('class_id', class_id), '{}', teacher_id
                   FROM assignment WHERE work_id IN ('W01','W02')
                 RETURNING snap_id, work_id
             )
@@ -188,3 +188,18 @@ def t02(app, accounts):
 @pytest.fixture
 def s01(app, accounts):
     yield from logged_in(app, accounts, "U01")
+
+
+@pytest.fixture
+def import_ready(db, app, t01, m01):
+    """Use W01 with an empty snapshot history and all three M01 members."""
+    from app.services.imports import ImportProfile
+
+    db.execute(text("DELETE FROM submission WHERE snap_id IN (SELECT snap_id FROM snapshot WHERE work_id='W01')"))
+    db.execute(text("DELETE FROM snapshot WHERE work_id='W01'"))
+    db.execute(text("""
+        INSERT INTO member (user_id, class_id, role, student_code)
+        VALUES ('US02','C01','student','S02')
+    """))
+    app.state.imports["W01"] = ImportProfile(manifest=m01, independent=True, dataset="demo")
+    return t01

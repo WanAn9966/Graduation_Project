@@ -14,9 +14,12 @@ from sqlalchemy.exc import OperationalError
 
 from .api import session, works
 from .db.base import configured_engine
+from .domain.imports import ImportFault
+from .services.imports import ImportProfile, read_profiles
 
 
-def build_app(engine: Engine, auth: session.Auth) -> FastAPI:
+def build_app(engine: Engine, auth: session.Auth, *,
+              imports: dict[str, ImportProfile] | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app):
         try:
@@ -27,6 +30,7 @@ def build_app(engine: Engine, auth: session.Auth) -> FastAPI:
     app = FastAPI(title="知序 · 学情分析", lifespan=lifespan)
     app.state.engine = engine
     app.state.auth = auth
+    app.state.imports = {} if imports is None else imports
     app.include_router(session.router, prefix="/api")
     app.include_router(works.router, prefix="/api")
 
@@ -36,6 +40,11 @@ def build_app(engine: Engine, auth: session.Auth) -> FastAPI:
         if request.scope.get("endpoint") is session.login:
             return JSONResponse({"detail": "登录参数无效，请检查账号和密码格式"}, status_code=422)
         return await request_validation_exception_handler(request, exc)
+
+    @app.exception_handler(ImportFault)
+    async def invalid_packet(request: Request, exc: ImportFault):
+        return JSONResponse({"detail": str(exc), "missing": sorted(exc.missing),
+                             "duplicates": sorted(exc.duplicates)}, status_code=422)
 
     @app.exception_handler(OperationalError)
     async def database_unavailable(request: Request, exc: OperationalError):
@@ -57,4 +66,6 @@ def create_app() -> FastAPI:
         secret=os.environ["ZHIXU_SESSION_SECRET"],
         accounts=json.loads(path.read_text(encoding="utf-8-sig")),
     )
-    return build_app(configured_engine(), auth)
+    config = os.environ.get("ZHIXU_IMPORTS_FILE")
+    profiles = read_profiles(Path(config)) if config is not None else {}
+    return build_app(configured_engine(), auth, imports=profiles)

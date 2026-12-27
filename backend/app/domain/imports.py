@@ -9,12 +9,13 @@ from decimal import Decimal, localcontext
 from types import MappingProxyType
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError
+from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError, field_validator
 
 
 Id = Annotated[str, StringConstraints(pattern=r"^\S+$")]
 Text = Annotated[str, StringConstraints(pattern=r"\S")]
 Key = tuple[str, str]
+_invalid_text = re.compile(r"[\x00\ud800-\udfff]")
 
 
 class ImportFault(ValueError):
@@ -28,6 +29,13 @@ class ImportFault(ValueError):
 
 class _Record(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
+
+    @field_validator("*")
+    @classmethod
+    def check_text(cls, value):
+        if isinstance(value, str) and _invalid_text.search(value):
+            raise ValueError("字段含不可存储的字符")
+        return value
 
 
 class Binding(_Record):
@@ -93,9 +101,16 @@ class Packet(_Envelope):
     submissions: list[Submission]
 
 
+class ImportCommand(_Record):
+    request_id: Annotated[Id, StringConstraints(max_length=128)]
+    packet: Packet
+
+
 def _unique_object(pairs):
     result = {}
     for key, value in pairs:
+        if _invalid_text.search(key):
+            raise ImportFault("JSON 字段名含不可存储的字符")
         if key in result:
             raise ImportFault(f"JSON 字段重复：{key}")
         result[key] = value
@@ -106,11 +121,15 @@ def _invalid_constant(token):
     raise ImportFault(f"JSON 非有限数字：{token}")
 
 
-def _decode[T: _Envelope](text: str, schema: type[T]) -> T:
+def decode_record[T: BaseModel](text: str, schema: type[T]) -> T:
     try:
         data = json.loads(text, object_pairs_hook=_unique_object, parse_constant=_invalid_constant)
     except json.JSONDecodeError as exc:
         raise ImportFault(f"JSON 语法错误，第 {exc.lineno} 行第 {exc.colno} 列") from exc
+    except ImportFault:
+        raise
+    except (RecursionError, ValueError):
+        raise ImportFault("JSON 数值或嵌套超出可解析范围") from None
     try:
         return schema.model_validate(data)
     except ValidationError as exc:
@@ -122,11 +141,15 @@ def _decode[T: _Envelope](text: str, schema: type[T]) -> T:
 
 
 def parse_manifest(text: str) -> Manifest:
-    return _decode(text, Manifest)
+    return decode_record(text, Manifest)
 
 
 def parse_packet(text: str) -> Packet:
-    return _decode(text, Packet)
+    return decode_record(text, Packet)
+
+
+def parse_command(text: str) -> ImportCommand:
+    return decode_record(text, ImportCommand)
 
 
 @dataclass(frozen=True, slots=True)

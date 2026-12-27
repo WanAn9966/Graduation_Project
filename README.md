@@ -2,7 +2,7 @@
 
 教师可以从班级统计定位到一道错题，核对学生原答和评分依据，修订后发布个人反馈。学生可以查看自己的作答、错因和练习建议。
 
-当前有三个独立入口。**T03 会话服务**通过 FastAPI 访问 PostgreSQL，提供登录、退出和作业权限查询。**Python 判分内核**可从清单和原答计算真实结果。**四页交互原型 v0.3** 使用 Vue 3、ECharts、Lucide 和 Vite。默认打开 32 人模拟班，右上角可切换原始 3 人样例。每人 3 道题、4 个评分项。两个班级分别保留本次修改。分析轨迹使用预设结果回放。原型仍使用前端模拟数据，尚未与 Python 内核、数据库、真实身份和模型服务连接。
+当前有三个独立入口。**T04 作业服务**通过 FastAPI 访问 PostgreSQL，提供会话、作业查询、作答导入、快照持久化及工作区恢复。**Python 判分内核**可从清单和原答计算真实结果。**四页交互原型 v0.3** 使用 Vue 3、ECharts、Lucide 和 Vite。默认打开 32 人模拟班，右上角可切换原始 3 人样例。每人 3 道题、4 个评分项。两个班级分别保留本次修改。分析轨迹使用预设结果回放。原型仍使用前端模拟数据，尚未与 Python 内核、数据库、真实身份和模型服务连接。
 
 ![教师工作台](output/preview/home.png)
 
@@ -24,9 +24,9 @@ $sample = "docs/superpowers/specs/examples/descriptive-statistics"
 - [确定性判分](backend/app/domain/scoring.py) 只按标准值判分。[统计与核验](backend/app/domain/report.py) 区分分数、分母、覆盖与未答。测试预期文件不参与业务计算。
 - [M01 实际运行结果](output/verification/M01-initial-report.json) 包含 12 条初判及两级统计。按提交号 B01–B03 定位个人，再用 students 映射学生代号。rate 是保留一位小数的百分比字符串，分母为零时为 null。输出仅供本地教师侧核验，不能直接用作学生 API。
 
-## 启动 T03 会话服务
+## 启动作业服务
 
-在仓库根目录用 PowerShell 配置上面的虚拟环境。需要 Docker 引擎和 PostgreSQL 16 镜像。开发库仅监听本机，以下示例使用 55432 端口。线上部署、上传作业、运行 Agent 和发布报告尚未接入。
+在仓库根目录用 PowerShell 配置上面的虚拟环境。需要 Docker 引擎和 PostgreSQL 16 镜像。开发库仅监听本机，以下示例使用 55432 端口。本地 API 已支持教师导入。线上部署、后台分析、Agent 和正式发布仍待接入。
 
 ### 第一次初始化
 
@@ -53,6 +53,7 @@ docker compose up -d --wait db
 & $py -m alembic -c backend/alembic.ini upgrade head
 # 仅在第一次使用空成员库时执行下一行。逐个输入演示账号的私有口令。
 & $py -m backend.app.bootstrap
+$env:ZHIXU_IMPORTS_FILE = (Resolve-Path -LiteralPath "backend/demo-imports.json").Path
 & $py -m uvicorn backend.app.main:create_app --factory --host 127.0.0.1 --port 8000
 ```
 
@@ -61,13 +62,42 @@ docker compose up -d --wait db
 - 登录后 GET `/api/works` 查看作业清单，GET `/api/works/W01` 查看一份作业的基本信息。无权查看的对象返回 404。DELETE `/api/session` 注销该账号的全部会话，返回 204。切换账号先退出。默认一小时有效，线上只允许 HTTPS，本机回环地址可用 HTTP。
 - 用 `docker compose stop db` 停止本地数据库并保留数据卷。不要用开发库练习回退迁移。
 
-### 自动化验证
+## 导入作答与恢复工作区
+
+服务端通过 `ZHIXU_IMPORTS_FILE` 指向私有的作业配置文件。仓库内 [示例配置](backend/demo-imports.json) 仅登记 W01，清单文件路径相对该配置解析，`dataset=demo`，用两份合成文件模拟独立核对。T04 只接收 demo 或 dev，禁止把演示清单标成 dev。不设置配置时仍能登录和读取历史，但不能新导入。修改配置后重启 API 生效。
+
+以下 PowerShell 7 示例在新终端运行。先按上节完成一次空库预置并启动 API。在同一终端再次发送同一请求可验证重试。
+
+```powershell
+$origin = "http://127.0.0.1:8000"
+$auth = Invoke-RestMethod "$origin/api/session" -SessionVariable browser -SkipHttpErrorCheck
+$headers = @{ Origin = $origin; "X-CSRF-Token" = $auth.csrf_token }
+$cred = Get-Credential -UserName "T01" -Message "请输入预置教师的本地口令"
+$login = @{ user_id = $cred.UserName; password = $cred.GetNetworkCredential().Password } | ConvertTo-Json
+$me = Invoke-RestMethod "$origin/api/session" -WebSession $browser -Method Post -Headers $headers -ContentType "application/json" -Body $login
+Remove-Variable login,cred
+$headers["X-CSRF-Token"] = $me.csrf_token
+$work = "$origin/api/works/W01"
+$packet = Get-Content -LiteralPath "docs/superpowers/specs/examples/descriptive-statistics/answers.json" -Raw -Encoding utf8 | ConvertFrom-Json
+$body = @{ request_id = [guid]::NewGuid().ToString(); packet = $packet } | ConvertTo-Json -Depth 10
+$saved = Invoke-RestMethod "$work/imports" -WebSession $browser -Method Post -Headers $headers -ContentType "application/json; charset=utf-8" -Body $body
+$saved
+Invoke-RestMethod "$work/workspace" -WebSession $browser
+Invoke-RestMethod "$work/workspace?snap_id=$($saved.snap_id)" -WebSession $browser
+```
+
+- `POST /api/works/{work_id}/imports` 接收 UTF-8 JSON，只有 `request_id` 和 `packet` 两个顶层字段。请求号 1–128 个非空白字符，packet 是完整的 mock-1 作答对象。不要上传清单、权限、分数或学生账号绑定。示例命令只适用于已知无重复键的样本，实际上传须保留原始 JSON 字段以便服务端检测重键。
+- 成功返回 201 和字符串 `snap_id`。M01 为 3 人、3 题、4 个评分点、12 条作答，其中 9 条已答、3 条未答。无效输入返回 422，写入失败整批回滚。请求号、登录者、作业和规范内容都相同则返回原结果；对象字段、提交和评分点排列顺序不影响去重。数值原文或过程改变必须换请求号，同号改包返回 409。新请求不会改写旧快照。
+- `GET /api/works/{work_id}/workspace` 仅任课教师可读，返回作业信息、导入与改分能力、最新成功导入的非实验快照计数。首次导入前 snapshot 为 null。可传 snap_id 查询原版本，越班、其他作业或不可见快照返回 404。工作区不返回原答、标准答案、他人的账号或模型记录。
+- 服务器内部用 [load_snapshot](backend/app/services/snapshots.py) 从已冻结的输入回读，复用评分内核核算。HTTP 导入只保存输入，本阶段不启动后台分析、不创建复核稿或发布报告。
+
+## 自动化验证
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest backend/tests -q
 ```
 
-完整套件单独创建临时 PostgreSQL 16 容器，端口随机且仅绑定回环地址。先核对库名，再验证迁移、复合外键、停用、撤权、跨班同号、退出和凭据边界。测试结束自动清理。显式选择 `-m "not postgres"` 只验证不依赖数据库的部分。
+完整套件单独创建临时 PostgreSQL 16 容器，端口随机且仅绑定回环地址。先核对库名，再验证迁移、复合外键、停用、撤权、跨班同号、导入冲突、并发重试、故障回滚及工作区恢复。测试结束自动清理。显式选择 `-m "not postgres"` 只验证不依赖数据库的部分。
 
 ## 体验四页原型
 
