@@ -169,6 +169,24 @@ def latest_run(db: Connection, work_id: str, snap_id: int) -> RunSummary | None:
     return _summary(row) if row is not None else None
 
 
+def valid_frozen_inputs(run, snap, *, failed: bool = False) -> bool:
+    plan, versions = run.plan, run.versions
+    if not isinstance(plan, dict) or not isinstance(versions, dict):
+        return False
+    version = versions.get("plan")
+    if (run.strategy, run.mode) == ("assisted", "replay"):
+        if snap.dataset != "demo" or version != "full-v3":
+            return False
+    elif (run.strategy, run.mode) != ("rule_only", "off") or version not in ("full-v1", "full-v2"):
+        return False
+    if (versions.get("scoring") != "numeric-v1" or not versions.get("rule")
+            or not plan.get("packet_digest") or (version != "full-v1" and not plan.get("manifest_digest"))):
+        return False
+    # A changed snapshot may be the cause of failure. Keep its failure summary readable.
+    return failed or (versions["rule"] == snap.rule_version and plan["packet_digest"] == snap.packet_digest
+                      and (version == "full-v1" or plan["manifest_digest"] == snap.manifest_digest))
+
+
 def read_run(actor: Actor, run_id: int, *, db: Connection) -> dict:
     row = db.execute(text("""
         SELECT run_id, work_id, snap_id, state, step, done, total, error, created_at, started_at,
@@ -179,10 +197,8 @@ def read_run(actor: Actor, run_id: int, *, db: Connection) -> dict:
         raise HTTPException(404, "未找到分析运行")
     snap = _authorized_snapshot(db, actor, row.snap_id)
     replay = (row.strategy, row.mode) == ("assisted", "replay")
-    if (replay and (snap.dataset != "demo" or row.versions.get("plan") != "full-v3")
-            or not replay and ((row.strategy, row.mode) != ("rule_only", "off")
-                               or row.versions.get("plan") not in ("full-v1", "full-v2"))):
-        raise HTTPException(409, "运行模式与已冻结计划不一致")
+    if not valid_frozen_inputs(row, snap, failed=row.state == "failed"):
+        raise HTTPException(409, "运行计划或输入版本与快照不一致")
     public_plan = {k: v for k, v in row.plan.items() if k in (
         "scope", "total", "model_calls", "method_limit", "steps", "packet_digest",
         "manifest_digest", "policy_digest",
@@ -196,9 +212,6 @@ def read_run(actor: Actor, run_id: int, *, db: Connection) -> dict:
     if row.state != "succeeded":
         return result
 
-    if ((row.versions["plan"] != "full-v1" and snap.manifest_digest != row.plan.get("manifest_digest"))
-            or snap.packet_digest != row.plan["packet_digest"] or snap.rule_version != row.versions["rule"]):
-        raise HTTPException(409, "运行与原快照版本不一致")
     batch = load_snapshot(db, row.work_id, row.snap_id)
     records = db.execute(text("""
         SELECT sub_id, point_id, score, basis, outcome, candidate, trace
@@ -213,7 +226,7 @@ def read_run(actor: Actor, run_id: int, *, db: Connection) -> dict:
         reports = summarize(batch, marks)
         verify_scores(batch, marks, reports)
         if replay:
-            replay_plan(row, batch, policy)
+            replay_plan(row, batch, policy, historical=True)
         project = teacher_replay if replay else teacher_diagnosis
         decisions = {m.key: project(row, batch, m, stored[m.key], policy) for m in marks}
     except (ScoreFault, ImportFault, ToolDenied, ValidationError):

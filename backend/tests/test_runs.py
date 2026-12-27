@@ -41,6 +41,33 @@ def detail(user, run_id):
     return response.json()
 
 
+@pytest.mark.parametrize("damage", [
+    "plan=plan - 'packet_digest'",
+    "versions=versions - 'rule'",
+    "versions=versions - 'scoring'",
+    "plan='[]'::jsonb",
+    "versions='[]'::jsonb",
+])
+def test_invalid_frozen_inputs_do_not_block_next_run(teacher, snap, db_engine, damage):
+    first = int(submit(teacher, snap, "broken")["run_id"])
+    second = int(submit(teacher, snap, "next")["run_id"])
+    with db_engine.begin() as db:
+        db.execute(text(f"UPDATE analysis_run SET {damage} WHERE run_id=:rid"), {"rid": first})
+    with worker.worker_session(db_engine) as db:
+        assert worker.claim(db) == first
+        worker.execute(db, first)
+        assert worker.claim(db) == second
+        worker.execute(db, second)
+    with db_engine.connect() as db:
+        state, error = db.execute(text(
+            "SELECT state, error FROM analysis_run WHERE run_id=:rid"
+        ), {"rid": first}).one()
+        assert state == "failed" and error["code"] == "snapshot_invalid"
+        assert db.scalar(text("SELECT count(*) FROM mark WHERE run_id=:rid"), {"rid": first}) == 0
+    assert teacher.get(f"/api/runs/{first}").status_code == 409
+    assert detail(teacher, second)["state"] == "succeeded"
+
+
 def test_queue_uses_insertion_time_across_transactions(teacher, snap, db_engine):
     with db_engine.begin() as db:
         db.execute(text("SELECT now()"))  # This transaction starts first but enqueues last.

@@ -15,6 +15,7 @@ from .db.base import configured_engine
 from .domain.imports import ImportFault
 from .domain.report import ScoreFault, summarize, verify_scores
 from .domain.scoring import score
+from .services.runs import valid_frozen_inputs
 from .services.snapshots import load_snapshot
 
 
@@ -127,7 +128,7 @@ def _check_job(db: Connection, run_id: int):
     if row != job:
         raise WorkerLost("任务已结束或领取信息已变化")
     source = db.execute(text("""
-        SELECT s.dataset, s.rule_version, s.source->>'packet_digest' AS digest,
+        SELECT s.dataset, s.rule_version, s.source->>'packet_digest' AS packet_digest,
                encode(sha256(convert_to(s.manifest::text, 'UTF8')), 'hex') AS manifest_digest
         FROM assignment a JOIN member m ON m.user_id=a.teacher_id AND m.class_id=a.class_id
         JOIN snapshot s ON s.work_id=a.work_id AND s.manifest->>'class_id'=a.class_id
@@ -137,15 +138,9 @@ def _check_job(db: Connection, run_id: int):
     """), dict(work=job.work_id, snap=job.snap_id, actor=job.actor_id)).one_or_none()
     if source is None:
         raise AccessRevoked()
-    if (job.versions.get("plan") not in ("full-v1", "full-v2", "full-v3")
-            or (job.mode == "replay") != (job.versions["plan"] == "full-v3")
-            or (job.mode == "replay" and source.dataset != "demo")
+    if (not valid_frozen_inputs(job, source)
             or job.params != dict(snap_id=job.snap_id, purpose="official",
-                                  strategy=job.strategy, mode=job.mode)
-            or (job.versions["plan"] != "full-v1"
-                and source.manifest_digest != job.plan.get("manifest_digest"))
-            or source.rule_version != job.versions["rule"] or source.digest != job.plan["packet_digest"]
-            or job.versions["scoring"] != "numeric-v1"):
+                                  strategy=job.strategy, mode=job.mode)):
         raise ImportFault("冻结输入版本不一致")
     return job
 
