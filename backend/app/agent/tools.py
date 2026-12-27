@@ -14,7 +14,7 @@ _SCOPE_FIELDS = {*Scope.model_fields, "scope", "student_code", "student_id", "us
 _GRADE_FIELDS = {"score", "max_score", "new_score", "grade"}
 # Fold full-width ASCII only. NFKC would also turn superscript ³ into a divisor of 3.
 _FULLWIDTH = {code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)}
-_NUMBER = re.compile(r"[+−-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+−-]?\d+)?")
+_NUMBER = re.compile(r"[+−-]?(?:\d+(?:,\d{3}(?!\d))*(?:\.\d+)?|\.\d+)(?:[eE][+−-]?\d+)?[%‰]?")
 
 
 def _checked_action(ctx: PointContext, payload: dict) -> tuple[Compare | Defer, Evidence | None]:

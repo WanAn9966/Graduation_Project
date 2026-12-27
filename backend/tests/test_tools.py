@@ -80,6 +80,9 @@ def test_partial_phrases_and_instructions_are_not_methods(m01, packet, quote):
 @pytest.mark.parametrize(("before", "quote", "after"), [
     ("", MEAN, "0"), ("", MEAN, ".1"), ("", MEAN, "e2"),
     ("", MEAN, "E-3"), ("", MEAN, "E+2"),
+    ("", MEAN, ",000"), ("", MEAN, "，０００，０００"),
+    ("", MEAN, "%"), ("", MEAN, "％"), ("", MEAN, "‰"),
+    ("1,", "300 个数相加再求平均", ""),
     ("", "把三个数相加再除以 ３", "０"), ("", MEAN, "．１"), ("", MEAN, "Ｅ－１"),
     ("1", "3 个数相加再求平均", ""), ("0.", "3 个数相加再求平均", ""),
     ("２Ｅ＋", "３ 个数相加再求平均", ""), ("-", "3 个数相加再求平均", ""),
