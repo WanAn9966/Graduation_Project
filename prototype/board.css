@@ -1,0 +1,164 @@
+.analysis{width:min(1190px,90%);margin:0 auto;padding:40px 0 65px}
+.heading h1{font-size:36px;letter-spacing:-.04em;margin-top:4px;line-height:1.45}
+.heading .row{gap:16px;align-items:baseline;flex-wrap:wrap}
+.heading button{flex:none}
+.overline{color:var(--muted);font-size:14px}
+.distribution,.gradebook,.compare{border-top:1px solid #cdd4e0;padding:30px 0 34px}
+.distribution,.gradebook{display:grid;gap:4%}
+.distribution{grid-template-columns:27% minmax(0,1fr);margin-top:25px}
+.metrics{border-right:1px solid var(--line);padding-right:14%}
+.giant{font-size:51px;font-weight:650;letter-spacing:-2px;margin-bottom:7px;line-height:1.4}
+.giant span{font-size:18px;letter-spacing:0;color:#677080;font-weight:400}
+.rows,.hist,.barline{display:flex}
+.rows{justify-content:space-between;font-size:14px;color:var(--muted);margin-top:5px}
+.rows b{color:var(--ink)}
+.answered small{font-weight:400;white-space:nowrap}
+.hist{flex-direction:column;justify-content:space-between;min-width:0}
+.binarea{display:grid;grid-template-columns:repeat(var(--bins),minmax(32px,1fr));gap:5px;min-height:175px;overflow-x:auto}
+.binarea button{flex-direction:column;justify-content:flex-end;gap:6px;font-size:13px;color:#1c4197;outline-offset:-2px}
+.blocks{height:var(--height);display:flex;flex-direction:column;gap:2px;width:74%;min-width:12px}
+.blocks i{flex:1;background:#3162df;border-radius:1px}
+.muted .blocks i{background:#cddaf7}
+.muted b{color:#606f88}
+.axis{display:block;text-align:center;border-top:1px solid var(--line);width:100%;font-size:13px;padding-top:6px;color:var(--muted)}
+.binarea [aria-pressed=true] .axis{font-weight:700;color:var(--blue);border-color:var(--blue)}
+.gradebook{grid-template-columns:minmax(0,1fr) 29%}
+.gradebook,.student-panel{scroll-margin-top:20px;outline:none}
+.grade-heading{margin-bottom:18px;min-height:34px;flex-wrap:wrap}
+.grade-heading small{font-size:14px;font-weight:400;margin-left:8px}
+.clean{font-size:14px;color:var(--blue)}
+.clean svg,.tiny svg,.statline svg{width:14px}
+.tabs{gap:18px;margin-left:auto}
+.tabs button{position:relative;font-size:14px;color:var(--muted)}
+.tabs button:after{content:'';position:absolute;inset:auto 0 -2px;height:2px;background:var(--blue);transform:scaleX(0);transition:transform .18s}
+.tabs [aria-pressed=true]{color:var(--blue);font-weight:600}
+.tabs [aria-pressed=true]:after{transform:scaleX(1)}
+.matrix-table,.student-panel{position:relative}
+.grid{width:100%;display:grid;grid-template-columns:2fr repeat(var(--cols),1fr) 1fr;text-align:right;align-items:center;padding-inline:18px;font-size:14px}
+.grid span:first-child{text-align:left}
+.labels{height:40px;color:#596579;font-size:13px;background:#f3f5f8}
+.labels small{font-size:12px;margin-left:5px}
+.scroll-list{overflow:auto;scrollbar-width:thin;scrollbar-color:#d9dee9 transparent;max-height:392px}
+.data{border-bottom:1px solid var(--line)}
+.data.on{background:#eff4ff;box-shadow:3px 0 var(--blue) inset}
+.data button{justify-content:flex-end;min-height:48px;outline-offset:-2px}
+.data .name{justify-content:flex-start}
+.name small{color:#68758b;font-size:12px}
+.low{color:#b44826}
+.skip{color:#687284;font-size:13px}
+.table-note{margin-top:14px;flex-wrap:wrap}
+.legend{font-size:13px;color:var(--muted);gap:16px}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.legend i{width:9px;height:9px;border-radius:2px;background:#2852d4}
+.legend span:nth-child(2) i{background:#c8794a}
+.legend span:nth-child(3) i{background:#dfe3e9}
+.student-panel{border-left:1px solid var(--line);padding-left:11%}
+.pupil{gap:12px;margin-bottom:25px}
+.barline{align-items:center;font-size:13px;color:var(--muted);gap:16px;margin:12px 0}
+.barline span:nth-child(2){flex:1;height:9px;background:#edf0f5}
+.barline i{display:block;height:100%;transform-origin:left;background:var(--blue);transition:transform .26s}
+.avg i{background:#9eabc7}
+.barline b{min-width:42px;text-align:right;font-size:14px;color:var(--ink)}
+.student-panel h3{margin:28px 0 12px}
+.tiny{display:grid;width:100%;grid-template-columns:40px 1fr 56px 50px;align-items:center;text-align:left;gap:7px;font-size:14px;min-height:48px;border-top:1px solid var(--line)}
+.tiny .row{color:var(--blue);font-size:13px;gap:2px;justify-content:center}
+.compare>.between{margin-bottom:22px}
+.comparison{width:100%;display:grid;grid-template-columns:1.2fr 3.4fr 1fr 1fr;gap:24px;align-items:center;padding-inline:18px;text-align:left}
+.comparison>:nth-last-child(-n+2){text-align:right}
+.statline{padding-block:20px;border-bottom:1px solid var(--line)}
+.statline[aria-pressed=true] b{color:var(--blue)}
+.scale,.rate,.coverage{display:grid;gap:5px;min-width:0}
+.point-bar{display:block;height:14px;width:100%;min-width:0;overflow:hidden}
+.rate strong{font-size:19px;line-height:1.3}
+.compare p{margin-top:16px}
+.shift-enter-active,.shift-leave-active{transition:transform .18s ease-out,opacity .18s ease-out}
+.matrix-table>.shift-leave-active,.student-panel>.shift-leave-active{position:absolute;width:100%;pointer-events:none}
+.student-panel>.shift-leave-active{width:auto;right:0;left:11%}
+.shift-enter-from{opacity:0;transform:translateY(4px)}
+.shift-leave-to{opacity:0;transform:translateY(-4px)}
+@media(hover:hover){
+ .binarea button:enabled:hover .blocks i{background:#1b48bd}
+ .data:not(.on):hover,.tiny:hover,.statline:hover{background:#f5f7fb}
+ .cell:hover{text-decoration:underline;text-underline-offset:4px}
+}
+@media(max-width:1140px){
+ .metrics{padding-right:18px}
+ .gradebook{grid-template-columns:minmax(0,1fr) 300px}
+ .student-panel{padding-left:8%}
+ .student-panel>.shift-leave-active{left:8%}
+ .grid{padding-inline:10px}
+ .labels small{display:none}
+ .comparison{gap:15px}
+}
+@media(max-width:970px){
+ .distribution{grid-template-columns:31% minmax(0,1fr)}
+ .metrics{padding-right:14px}
+ .giant{font-size:40px}
+ .rows{font-size:13px}
+ .tabs{gap:12px}
+ .grid .name small{display:none}
+ .comparison{gap:10px;grid-template-columns:1.2fr 3fr 1fr 1fr;padding-inline:10px}
+}
+@media(max-width:900px),(pointer:coarse){
+ .binarea{grid-template-columns:repeat(var(--bins),minmax(44px,1fr));gap:0}
+ .blocks{width:86%}
+}
+@media(max-width:800px){
+ .gradebook{grid-template-columns:minmax(0,1fr);gap:25px}
+ .student-panel{border:0;padding:0}
+ .student-panel>.shift-leave-active{left:0}
+ .grid .name small{display:inline}
+}
+@media(max-width:840px){
+ .heading h1{font-size:28px}
+ .analysis{padding-top:23px}
+ .heading button{padding-inline:10px;gap:4px}
+ .heading .row{gap:0 10px}
+ .heading small{font-size:12px}
+ .distribution{grid-template-columns:minmax(0,1fr);gap:24px;padding:22px 0;margin-top:19px}
+ .metrics{display:grid;grid-template-columns:1fr 1.2fr;border:0;padding:0;column-gap:20px}
+ .metrics h2{font-size:15px}
+ .metrics .giant{grid-column:1;grid-row:2/4;font-size:36px;margin:0}
+ .giant span{font-size:14px}
+ .metrics .rows{margin:0;align-items:center}
+ .answered{grid-column:1/-1}
+ .hist .between{margin-bottom:12px}
+ .gradebook,.compare{padding-block:18px}
+ .grade-heading{margin-bottom:10px}
+ .grid{font-size:13px;padding-inline:8px;grid-template-columns:1.9fr repeat(var(--cols),1fr) 1fr}
+ .filtered .grid{grid-template-columns:1.9fr repeat(var(--cols),1fr) 1.4fr}
+ .scroll-list{max-height:294px}
+ .table-note,.legend{gap:9px;font-size:12px}
+ .legend span{gap:4px}
+ .table-note small{font-size:12px}
+ .compare>.between{margin-bottom:12px}
+ .compare .labels{display:none}
+ .comparison{grid-template-columns:1fr auto;padding:15px 0;gap:11px;border-top:1px solid var(--line);border-bottom:0}
+ .scale{grid-row:2;grid-column:1/-1}
+ .coverage,.rate{display:flex;align-items:center;gap:12px}
+ .coverage{grid-row:3;grid-column:1/-1;font-size:13px;color:var(--muted)}
+ .rate{grid-column:2;grid-row:1;flex-direction:row-reverse;gap:8px}
+ .rate small:before,.coverage:before{content:'已答'}
+ .coverage:before{margin-right:-9px}
+ .compare p{margin-top:6px}
+}
+@media(max-width:546px){
+ .binarea{display:flex;flex-direction:column;min-height:0;overflow:visible}
+ .binarea button{display:grid;width:100%;grid-template-columns:46px 1fr 48px;gap:7px;align-items:center;min-height:44px}
+ .binarea button:disabled{display:none}
+ .binarea .axis{grid-column:1;grid-row:1;border:0;padding:0;text-align:left}
+ .binarea .axis:after{content:" 分"}
+ .binarea b{grid-column:3;grid-row:1;text-align:right}
+ .binarea b:after{content:" 人";font-weight:400}
+ .binarea .blocks{grid-column:2;grid-row:1;flex-direction:row;min-width:0;height:20px;width:var(--ratio)}
+ .grid .name small{display:none}
+ .grade-heading{gap:0 10px}
+ .clean{margin-left:auto}
+}
+@media(max-width:380px){
+ .metrics{gap:0 8px}
+ .metrics .giant{font-size:32px}
+ .grid{padding-inline:4px;grid-template-columns:minmax(44px,1.6fr) repeat(var(--cols),minmax(44px,1fr)) 44px}
+ .scale small,.rate small{font-size:12px}
+ .statline b{gap:4px}
+}

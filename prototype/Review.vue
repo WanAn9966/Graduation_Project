@@ -1,84 +1,62 @@
 <script setup>
-import {computed,ref,nextTick,watch} from 'vue'
-import { Check, CircleCheck, ListChecks, PencilLine, ArrowRight, ChevronRight, ChevronDown, Workflow } from 'lucide-vue-next'
-import {concepts,exercises,label} from './model.js'
-const props=defineProps({state:Object,row:Object,pending:Array,normalRows:Array})
-const filter=defineModel('filter')
-const emit=defineEmits(['choose','edit','accept','bulk','next','first','trace'])
-const visible=computed(()=>filter.value==='all'?props.state.rows:props.pending)
-function select(key){
- filter.value=key
- if(key==='pending' && props.row.ok && props.pending.length)emit('choose',props.pending[0].id)
+import {computed} from 'vue'
+import {CircleCheck,PenLine,CornerDownLeft,ArrowRight,ListChecks,Undo2} from 'lucide-vue-next'
+const props=defineProps({state:Object,row:Object,pending:Array,normalCount:Number,draft:Object,edition:String,stepLabel:String})
+const emit=defineEmits(['edit','accept','next','bulk','buffer','discard'])
+const score=computed(()=>props.draft?props.draft.score:props.row.score)
+const note=computed(()=>props.draft?props.draft.advice:props.row.advice)
+const marks=computed(()=>{
+ const list=Array.from({length:props.row.max+1},(_,i)=>i)
+ if(!Number.isInteger(props.row.score))list.splice(Math.ceil(props.row.score),0,props.row.score)
+ return list
+})
+function stage(values){
+ const next={score:score.value,advice:note.value,...values}
+ if(next.score===props.row.score&&next.advice===props.row.advice)emit('discard')
+ else emit('buffer',next)
 }
-const evidence=ref(),decision=ref()
-function reveal(section){
- section.focus({preventScroll:true})
- section.scrollIntoView({block:'start'})
-}
-watch(()=>props.row.id,()=>nextTick(()=>{
- if(window.matchMedia('(max-width:740px)').matches)reveal(evidence.value)
-}))
-const originalText=computed(()=>{
+const finding=computed(()=>{
  const r=props.row
  if(r.blank)return '本项未答，作业计 0 分，不进入已答分母。'
  if(r.original===r.max)return '作答与参考值相同，按数值匹配规则得满分。'
- return r.q==='Q1'?'列式与均值公式一致，但 2 + 4 + 9 = 15，15 ÷ 3 的结果是 5。':'原答描述了求和后除以个数的步骤，对应算术平均数。本题要求将数字排序后取中间值。'
+ if(r.id==='S01-Q2')return '“相加再除以 3”是求平均数的步骤。这道题问的是排在中间的数。'
+ if(r.id==='S02-Q1')return '列式符合平均数公式，但 2 + 4 + 9 = 15，15 ÷ 3 的结果是 5。'
+ if(!r.process)return '只有数值，没有解题过程，不能据此推断错因。'
+ return '作答为 '+r.value+'，参考值为 '+r.standard+'。请结合原答判断是否给步骤分。'
 })
 </script>
 <template>
-<div class="queue">
- <div class="segmented">
-  <button @click="select('pending')" :class="{on:filter==='pending'}" :disabled="!pending.length" :aria-pressed="filter==='pending'">待复核 {{pending.length}}</button>
-  <button @click="select('all')" :class="{on:filter==='all'}" :aria-pressed="filter==='all'">全部 {{state.rows.length}}</button>
+ <div class="between"><h2>评分与反馈</h2><small>{{edition}}</small></div>
+ <div class="field">
+  <div class="between"><b>本题得分</b><small>{{row.ok?'已确认':'待确认'}}　初评 {{row.original}} / {{row.max}}</small></div>
+  <div class="scores">
+   <button v-for="n in marks" :key="n" :disabled="state.locked||row.blank&&n!==0"
+    :class="{selected:score===n}" :aria-pressed="score===n" @click="stage({score:n})">{{n}} 分</button>
+  </div>
  </div>
- <div class="queue-list" v-if="visible.length<=3">
-  <button v-for="item in visible" :key="item.id" :aria-pressed="row.id===item.id" :class="{on:row.id===item.id}" @click="emit('choose',item.id)">
-   {{item.student}}<span>{{label(item.q)}}</span>
-  </button>
+ <div class="reason">
+  <div class="row"><CircleCheck/>原答核对<span v-if="row.initialCause">{{row.q==='Q2'?'模型建议 · 模拟':'规则判定'}}　{{row.initialCause}}</span></div>
+  <p>{{finding}}</p>
  </div>
- <div class="select-item" v-else>
-  <select aria-label="选择待查看的作答" :value="row.id" @change="emit('choose',$event.target.value)">
-   <option v-for="item in visible" :key="item.id" :value="item.id">{{item.student}}　{{label(item.q)}} · {{concepts[item.k]}}　{{item.ok?'已确认':'待复核'}}</option>
-  </select>
-  <ChevronDown :size="15"/>
+ <div class="between"><b>公开评分依据</b>
+  <button class="link edit-result outline" v-if="!state.locked" @click="emit('edit')"><PenLine/>修改结果</button>
  </div>
- <button v-if="normalRows.length" class="link" @click="emit('bulk')"><ListChecks/>批量确认 {{normalRows.length}} 项</button>
- <small v-else>已确认 {{state.rows.length-pending.length}} / {{state.rows.length}} 项</small>
-</div>
-<div class="spreadsheet review-grid">
- <section class="evidence" ref="evidence" tabindex="-1" aria-label="作答依据" :key="row.id">
-   <div class="spread section-head"><h2>学生 {{row.student}}</h2><span class="sub">{{concepts[row.k]}}</span><button class="link jump-result" @click="reveal(decision)">反馈预览<ChevronRight/></button></div>
-   <div class="question"><span class="q-number">{{row.q}}</span><h3>{{exercises[row.q]}}</h3></div>
-   <div class="answer-pair">
-    <div>学生作答<b :class="{bad:!row.blank&&row.original!==row.max}">{{row.blank?'未答':row.value}}</b></div>
-    <div>参考答案<b>{{row.standard}}</b></div>
-   </div>
-   <div class="solution">
-    <h4>解题过程</h4>
-    <blockquote v-if="row.process">{{row.process}}</blockquote><p v-else>学生未提供过程。</p>
-   </div>
-   <section class="marking">
-    <div class="spread"><h2>初评分</h2><b>{{row.original}} / {{row.max}} 分</b></div>
-    <p>{{originalText}}</p>
-    <div v-if="row.initialCause" class="annotation-line">
-     <b>{{row.q==='Q2'?'模型建议（模拟）':'规则判定'}}</b><span>{{row.initialCause}}</span>
-    </div>
-    <button class="link" @click="emit('trace')"><Workflow/>查看分析轨迹<ChevronRight/></button>
-   </section>
- </section>
- <section class="margin-col decision" ref="decision" tabindex="-1" aria-label="学生反馈预览" :key="'decision'+row.id">
-   <div class="spread section-head"><h2>学生反馈预览</h2><small class="flag"><CircleCheck v-if="row.ok" :size="15"/>{{row.ok?'已确认':'待确认'}}</small></div>
-   <div class="review-score"><strong>{{row.score}}</strong> / {{row.max}} 分</div>
-   <h4>评分依据</h4><p>{{row.publicBasis}}</p>
-   <template v-if="!row.blank&&row.score!==row.max"><h4>错因</h4><p>{{row.cause||'无法归因'}}</p></template>
-   <h4>学习建议</h4><p>{{row.advice}}</p>
-   <div class="decision-foot">
-    <small v-if="!state.locked">发布后，学生将看到以上反馈。</small>
-    <button class="btn outline wide" v-if="!state.locked" @click="emit('edit')"><PencilLine/>修改结果</button>
-    <button class="btn primary wide" v-if="!row.ok" @click="emit('accept')"><Check/>{{pending.length>1?'确认并查看下一项':'确认此项'}}</button>
-    <button class="btn primary wide" v-else-if="pending.length" @click="emit('first')">继续复核 <ArrowRight/></button>
-    <button class="btn primary wide" v-else @click="emit('next')">{{state.locked?'新建更正稿':state.approved?'发布反馈':'确认整稿'}}<ArrowRight/></button>
-   </div>
- </section>
-</div>
+ <p class="basis">{{row.publicBasis}}</p>
+ <p v-if="!row.blank&&row.score<row.max" class="public-cause">错因　{{row.cause||'无法归因'}}</p>
+ <label class="feedback">
+  <b>给学生的评语</b>
+  <textarea :value="note" @input="stage({advice:$event.target.value})" :readonly="state.locked" rows="3" aria-label="给学生的评语"></textarea>
+ </label>
+ <div class="action">
+  <button v-if="normalCount" class="plain bulk-mobile" @click="emit('bulk')"><ListChecks/>批量确认 {{normalCount}} 项</button>
+  <template v-if="draft">
+   <div class="between draft-tip"><small>尚未保存，请核对依据</small><button class="link" @click="emit('discard')"><Undo2/>撤销</button></div>
+   <button class="solid primary" @click="emit('edit')">核对并保存修订<ArrowRight/></button>
+  </template>
+  <template v-else>
+   <small>{{state.locked?'已发布版本只读':'发布后学生可见评分依据和评语'}}</small>
+   <button class="solid primary" v-if="!row.ok" @click="emit('accept')">{{pending.length>1?'确认并查看下一项':'确认此项'}}<CornerDownLeft/></button>
+   <button class="solid primary" v-else @click="emit('next')">{{stepLabel}}<ArrowRight/></button>
+  </template>
+ </div>
 </template>

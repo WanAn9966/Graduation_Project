@@ -1,61 +1,149 @@
 <script setup>
-import { computed, ref, nextTick } from 'vue'
-import { ArrowUpRight, ChevronRight } from 'lucide-vue-next'
-import { summary, percent, concepts, students, points } from './model.js'
+import {computed,ref,nextTick,onMounted} from 'vue'
+import {ArrowRight,ArrowUpRight,ChevronRight,Inbox,X} from 'lucide-vue-next'
+import {summary,percent,concepts} from './model.js'
+import {gradebook} from './board-model.js'
 import PointBar from './PointBar.vue'
-const props=defineProps({rows:Array})
+
+const props=defineProps({rows:Array,people:Array,edition:String,stepLabel:String,pendingCount:Number,restore:Object})
 const kind=defineModel('kind')
-defineEmits(['review'])
+const emit=defineEmits(['review','next','inspect'])
+const stat=computed(()=>summary(props.rows))
+const mean=computed(()=>stat.value.total/props.people.length)
+const full=computed(()=>stat.value.max/props.people.length)
 const list=computed(()=>Object.entries(concepts).map(([k,name])=>({k,name,...summary(props.rows.filter(r=>r.k===k))})))
-const visibleRows=computed(()=>props.rows.filter(r=>kind.value==='all'||r.k===kind.value))
-const segments=computed(()=>[
-  {label:'满分',value:visibleRows.value.filter(r=>r.score===r.max).length},
-  {label:'已答失分',value:visibleRows.value.filter(r=>!r.blank&&r.score<r.max).length},
-  {label:'未答',value:visibleRows.value.filter(r=>r.blank).length}])
-const cols=computed(()=>points.filter(q=>kind.value==='all'||props.rows.find(r=>r.q===q).k===kind.value))
-const group=s=>visibleRows.value.filter(r=>r.student===s)
-const matrix=ref()
-function showConcept(k){
- kind.value=kind.value===k?'all':k
- nextTick(()=>{
-   matrix.value.focus({preventScroll:true})
-   matrix.value.scrollIntoView({block:'nearest'})
- })
+const band=ref(props.restore.band),student=ref(props.restore.student)
+const book=computed(()=>gradebook(props.people,kind.value,band.value))
+const peak=computed(()=>Math.max(...book.value.bins.map(b=>b.count)))
+const target=computed(()=>book.value.roster.find(p=>p.student===student.value))
+const matrix=ref(),panel=ref()
+function syncSelection(){
+  if(!book.value.roster.length)band.value=null
+  if(!target.value)student.value=book.value.roster[0].student
+  emit('inspect',{student:student.value,band:band.value})
 }
+syncSelection()
+function filter(score){
+  band.value=band.value===score?null:score
+  syncSelection()
+}
+function inspect(p){
+  student.value=p.student
+  syncSelection()
+  if(window.matchMedia('(max-width:800px)').matches)focusSection(panel.value)
+}
+function focusSection(section){
+  nextTick(()=>{
+    section.focus({preventScroll:true})
+    section.scrollIntoView({block:'start'})
+  })
+}
+function showConcept(k){
+  kind.value=kind.value===k?'all':k
+  focusSection(matrix.value)
+}
+onMounted(()=>{
+  if(kind.value!=='all'||band.value!==null)focusSection(matrix.value)
+  const current=matrix.value.querySelector('.data.on')
+  if(current)current.closest('.scroll-list').scrollTop=current.offsetTop-current.parentNode.offsetTop
+})
 </script>
 <template>
-<section class="matrix" ref="matrix" tabindex="-1" aria-label="学生作答矩阵">
- <div class="spread section-head">
-  <h2>学生作答矩阵</h2>
-  <div class="segmented">
-   <button v-for="(name,key) in {all:'全部',...concepts}" :key="key" @click="kind=key" :class="{on:kind===key}" :aria-pressed="kind===key">{{name}}</button>
+<div class="analysis">
+ <div class="between heading">
+  <div>
+   <div class="overline">统计学基础　/　C01 班</div>
+   <div class="row"><h1>描述统计</h1><small>{{edition}}</small></div>
   </div>
+  <button class="plain" @click="$emit('next')"><Inbox v-if="pendingCount"/>{{pendingCount?'待复核 '+pendingCount:stepLabel}}<ArrowRight/></button>
  </div>
- <div class="matrix-table" :key="kind" :style="{'--cols':cols.length}">
-  <div class="matrix-line labels"><span>学生</span><b v-for="q in cols" :key="q">{{q}} <small>{{concepts[rows.find(r=>r.q===q).k]}}</small></b><span>{{kind==='all'?'作业总分':'已答得分'}}</span></div>
-  <div v-for="s in students" :key="s" class="matrix-line">
-   <b>{{s}}</b>
-   <button v-for="r in group(s)" :key="r.id" @click="$emit('review',r.id,'all')" :class="['cell',r.blank?'striped':r.score===r.max?'full':'loss']" :aria-label="s+' '+r.q+(r.blank?'未答':r.score+' / '+r.max+' 分')+' 查看作答'">
-     <small>{{r.q}}</small><span>{{r.blank?'未答':r.score+' / '+r.max}}</span><ArrowUpRight :size="14"/>
-   </button>
-   <strong v-if="kind==='all'">{{summary(group(s)).total}}<small> / 10</small></strong>
-   <strong v-else>{{summary(group(s)).answeredMax?summary(group(s)).total+' / '+summary(group(s)).answeredMax:'证据不足'}}</strong>
+ <section class="distribution">
+  <div class="metrics">
+   <h2>全班平均分</h2>
+   <div class="giant">{{mean.toFixed(2)}}<span> / {{full}}</span></div>
+   <div class="rows"><span>提交人数</span><b>{{people.length}} 人</b></div>
+   <div class="rows"><span>班级总分</span><b>{{stat.total}} / {{stat.max}}</b></div>
+   <div class="rows"><span>未答评分项</span><b>{{stat.points-stat.answered}} 项</b></div>
+   <div class="rows answered"><span>已答得分率</span><b>{{percent(stat.rate)}}<small v-if="stat.answeredMax">（{{stat.total}}/{{stat.answeredMax}}）</small></b></div>
   </div>
- </div>
- <div class="matrix-note">
-   <div class="legend" aria-live="polite"><span v-for="part in segments" :key="part.label"><i></i>{{part.label}} {{part.value}} 项</span></div>
-   <small>{{kind==='all'?'选中分数可查看原答':'个人得分仅统计该知识点已答部分'}}</small>
- </div>
-</section>
-<section class="compare">
- <div class="spread section-head"><h2>知识点对比</h2><small>分值分布包含未答部分</small></div>
- <div class="comparison compare-head"><span>知识点</span><span>分值分布</span><span>作答情况</span><span>已答得分率</span></div>
- <button v-for="st in list" :key="st.k" class="comparison statline" :aria-pressed="kind===st.k" @click="showConcept(st.k)">
-   <b>{{st.name}}<ChevronRight :size="15"/></b>
-   <span class="scale"><PointBar :stat="st"/><span class="sub">已获 {{st.total}}/{{st.max}} 分　失分 {{st.lost}} 分　未答 {{st.blankMax}} 分</span></span>
-   <span class="col-end">{{st.people}} / {{students.length}} 人<small>已答 {{st.answered}} / {{st.points}} 项</small></span>
-   <span class="col-end"><strong>{{percent(st.rate)}}</strong><small>得分 {{st.total}}/{{st.answeredMax}}</small></span>
- </button>
- <p class="note">未答项在作业中计 0 分，计算已答得分率时不计入分母。</p>
-</section>
+  <div class="hist">
+   <div class="between"><h2>成绩分布</h2><small>选择分数筛选名单</small></div>
+   <div class="binarea" :style="{'--bins':book.bins.length}">
+    <button v-for="{count,score} of book.bins" :key="score" :aria-label="score+' 分，'+count+' 人'" :aria-pressed="band===score" :disabled="!count" :class="{muted:band!==null&&band!==score}" @click="filter(score)">
+     <b v-if="count">{{count}}</b>
+     <span class="blocks" :style="{'--height':126*count/peak+'px','--ratio':count/peak*100+'%'}"><i v-for="n in count" :key="n"></i></span>
+     <span class="axis">{{score}}</span>
+    </button>
+   </div>
+  </div>
+ </section>
+ <section class="gradebook" ref="matrix" tabindex="-1" aria-label="学生作答矩阵">
+  <div class="grade-table">
+   <div class="between grade-heading">
+    <h2>学生成绩 <small>{{book.roster.length}} 人</small></h2>
+    <Transition name="shift"><button v-if="band!==null" class="clean" @click="filter(band)" :aria-label="'清除 '+band+' 分筛选'">{{band}} 分 <X/></button></Transition>
+    <div class="row tabs" role="group" aria-label="筛选知识点">
+     <button v-for="(name,k) in {all:'全部',...concepts}" :key="k" :aria-pressed="kind===k" @click="kind=k">{{name}}</button>
+    </div>
+   </div>
+   <div class="matrix-table" :class="{filtered:kind!=='all'}">
+    <Transition name="shift">
+     <div :key="kind+'-'+band" :style="{'--cols':book.roster[0].visible.length}">
+      <div class="grid labels">
+       <span>学生</span>
+       <span v-for="r in book.roster[0].visible" :key="r.q" :title="concepts[r.k]+' · 满分 '+r.max">{{r.q}}<small>{{concepts[r.k]}}</small></span>
+       <span>{{kind==='all'?'总分':'已答得分'}}</span>
+      </div>
+      <div class="scroll-list">
+       <div class="grid data" v-for="p of book.roster" :key="p.student" :class="{on:student===p.student}">
+        <button class="name" :aria-pressed="student===p.student" :aria-label="'查看 '+p.name+' '+p.student+' 详情'" @click="inspect(p)"><b>{{p.name}}</b><small>{{p.student}}</small></button>
+        <button v-for="r of p.visible" :key="r.id" :class="['cell',{low:r.score<r.max&&!r.blank,skip:r.blank}]"
+          :aria-label="p.name+' '+p.student+' '+r.q+' '+concepts[r.k]+' '+(r.blank?'未答':r.score+' / '+r.max+' 分')+' 查看作答'" @click="$emit('review',r.id,'all')">
+         {{r.blank?'未答':r.score}}
+        </button>
+        <button class="sum" @click="inspect(p)" :aria-pressed="student===p.student">
+         <b v-if="kind==='all'">{{p.total}}</b>
+         <b v-else-if="p.stat.answeredMax">{{p.stat.total}} / {{p.stat.answeredMax}}</b>
+         <small v-else>证据不足</small>
+        </button>
+       </div>
+      </div>
+     </div>
+    </Transition>
+   </div>
+   <div class="between table-note">
+    <div class="row legend" aria-live="polite">
+     <span v-for="(item,i) in ['满分','已答失分','未答']" :key="item"><i></i>{{item}} {{book.counts[i]}} 项</span>
+    </div>
+    <small>{{kind==='all'?'点姓名看详情，点分数看原答':'个人得分仅统计该知识点已答部分'}}</small>
+   </div>
+  </div>
+  <aside class="student-panel" ref="panel" tabindex="-1" aria-label="学生详情">
+   <Transition name="shift">
+    <div :key="student">
+     <div class="row pupil"><span class="avatar" :class="'h'+(target.n%5)">{{target.name[0]}}</span><h2>{{target.name}}</h2><small>{{student}}</small></div>
+     <div class="barline"><span>个人</span><span><i :style="{transform:'scaleX('+target.total/full+')'}"></i></span><b>{{target.total.toFixed(2)}}</b></div>
+     <div class="barline avg"><span>班级</span><span><i :style="{transform:'scaleX('+mean/full+')'}"></i></span><b>{{mean.toFixed(2)}}</b></div>
+     <h3>逐题作答</h3>
+     <button class="tiny" v-for="r in target.rows" :key="r.id" @click="$emit('review',r.id,'all')" :aria-label="'查看 '+student+' '+r.q+' 复核'">
+      <b>{{r.q}}</b><span>{{concepts[r.k]}}</span><span>{{r.blank?'未答':r.score+' / '+r.max}}</span>
+      <span class="row">{{r.ok?'查看':'复核'}}<ArrowUpRight/></span>
+     </button>
+    </div>
+   </Transition>
+  </aside>
+ </section>
+ <section class="compare">
+  <div class="between"><h2>知识点对比</h2><small>分值分布包含未答部分</small></div>
+  <div class="comparison labels"><span>知识点</span><span>分值分布</span><span>作答情况</span><span>已答得分率</span></div>
+  <button v-for="s in list" :key="s.k" class="comparison statline" :aria-pressed="kind===s.k" @click="showConcept(s.k)">
+   <b class="row">{{s.name}}<ChevronRight/></b>
+   <span class="scale"><PointBar :stat="s"/><small>已获 {{s.total}}/{{s.max}} 分　失分 {{s.lost}} 分　未答 {{s.blankMax}} 分</small></span>
+   <span class="coverage">{{s.people}} / {{people.length}} 人<small>已答 {{s.answered}} / {{s.points}} 项</small></span>
+   <span class="rate"><strong>{{percent(s.rate)}}</strong><small v-if="s.answeredMax">得分 {{s.total}}/{{s.answeredMax}}</small></span>
+  </button>
+  <p class="subtle">未答项在作业中计 0 分，计算已答得分率时不计入分母。</p>
+ </section>
+</div>
 </template>
+<style scoped src="./board.css"></style>

@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "test": "node --test model.test.js",
+    "test": "node --test",
     "build": "vite build"
   },
   "dependencies": {

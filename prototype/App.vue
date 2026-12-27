@@ -1,303 +1,273 @@
 <script setup>
 import {ref, computed, reactive, nextTick, onMounted, onBeforeUnmount} from 'vue'
 import {
-  LibraryBig, NotebookText, ChartColumn, SquareCheckBig, ArrowLeftRight, ChevronDown,
-  CircleHelp, ArrowRight, UserRound, ChevronRight, RotateCcw, Play, CornerDownRight,
-  X, Check, History, CircleCheck, Send, ListChecks, Workflow, FileCheck2, PencilLine,
-  ArrowUpRight, GraduationCap
+ Origami, LayoutDashboard, Inbox, ChartColumn, BookOpen, ChevronDown, ArrowLeftRight,
+ CircleHelp, RotateCcw, Play, X, Check, History, CircleCheck, Workflow, FileCheck2,
+ UserRound, GraduationCap
 } from 'lucide-vue-next'
-import {demo,summary,normal,concepts,students,points,label,confirmOne,bulk,edit,approve,release,correct,percent} from './model.js'
+import {summary,normal,concepts,points,label,confirmOne,bulk,edit,approve,release,correct,percent} from './model.js'
+import {classroom} from './classroom.js'
+import {queueRows,stepFrom,publishedFor} from './workflow.js'
 import StatsBars from './StatsBars.vue'
 import Board from './Board.vue'
-import Review from './Review.vue'
+import TeacherDesk from './TeacherDesk.vue'
 import Student from './Student.vue'
 
-const state=reactive(demo())
+const classes=reactive({3:classroom(3),32:classroom(32)})
+const notes=reactive({3:{},32:{}})
+const size=ref(32)
+const state=computed(()=>classes[size.value])
+const buffers=computed(()=>notes[size.value])
+const people=computed(()=>state.value.roster.map(p=>({...p,rows:state.value.rows.filter(r=>r.student===p.student)})))
 const nav=[
- {key:'home',name:'教师工作台',short:'工作台',icon:NotebookText},
+ {key:'home',name:'教师工作台',short:'工作台',icon:LayoutDashboard},
  {key:'board',name:'学情看板',short:'学情看板',icon:ChartColumn},
- {key:'review',name:'作答复核',short:'作答复核',icon:SquareCheckBig}
+ {key:'review',name:'作答复核',short:'作答复核',icon:Inbox},
+ {key:'student',name:'学习反馈',short:'学生视角',icon:BookOpen}
 ]
 const page=ref('home'),lastTeacher=ref('home'),student=ref('S01'),menu=ref(false)
-const selected=ref('S01-Q2'),filter=ref('pending'),kind=ref('all')
-const selectedRow=computed(()=>state.rows.find(r=>r.id===selected.value))
-const stat=computed(()=>summary(state.rows))
-const pending=computed(()=>state.rows.filter(r=>!r.ok).sort((a,b)=>Number(normal(a))-Number(normal(b))))
+const selected=ref('S01-Q2'),kind=ref('all')
+const boardSelection=reactive({student:'S01',band:null})
+const filters=reactive({mode:'pending',question:'all',term:''})
+const filtered=computed(()=>queueRows(state.value.rows,state.value.roster,filters))
+const selectedRow=computed(()=>state.value.rows.find(r=>r.id===selected.value))
+const stat=computed(()=>summary(state.value.rows))
+const pending=computed(()=>queueRows(state.value.rows,state.value.roster,{mode:'pending',question:'all',term:''}))
 const normalRows=computed(()=>pending.value.filter(normal))
-const priority=computed(()=>pending.value.filter(x=>!normal(x)))
-const confirmed=computed(()=>state.rows.length-pending.value.length)
-const revision=computed(()=>state.version+(state.locked?0:1))
-const status=computed(()=>state.locked?'已发布':state.approved?'待发布':'复核中')
-const stepLabel=computed(()=>state.locked?'新建更正稿':pending.value.length?'继续复核':state.approved?'发布反馈':'确认整稿')
-const sideTitle=computed(()=>page.value==='student'?'学习反馈':nav.find(x=>x.key===page.value).name)
-const previewStudent=computed(()=>page.value==='review'?selectedRow.value.student:student.value)
-const currentResults=computed(()=>state.published?.filter(r=>r.student===student.value).map(({id,q,k,max,blank,score,advice,value,standard,process,cause,publicBasis})=>({id,q,k,max,blank,score,advice,value,standard,process,cause,publicBasis})))
+const confirmed=computed(()=>stat.value.points-pending.value.length)
+const revision=computed(()=>state.value.version+(state.value.locked?0:1))
+const status=computed(()=>state.value.locked?'已发布':state.value.approved?'待发布':'复核中')
+const edition=computed(()=>'第 '+revision.value+' 版'+(state.value.locked||state.value.approved?status.value:'草稿'))
+const stepLabel=computed(()=>state.value.locked?'新建更正稿':pending.value.length?'继续复核':state.value.approved?'发布反馈':'确认整稿')
+const previewStudent=computed(()=>page.value==='board'?boardSelection.student:(page.value==='review'||page.value==='home')&&filtered.value.length?selectedRow.value.student:student.value)
+const currentResults=computed(()=>publishedFor(state.value,student.value))
 const modal=ref(''),dialog=ref(),notification=ref(''),form=reactive({}),error=ref('')
 const head=ref()
 let toastTimer
 function toast(msg){
-  clearTimeout(toastTimer);notification.value=msg
-  toastTimer=setTimeout(()=>notification.value='',2600)
+ clearTimeout(toastTimer)
+ notification.value=msg
+ toastTimer=setTimeout(()=>notification.value='',2700)
 }
 function route(){
-  const path=location.hash.slice(1)
-  const next=['home','board','review','student'].includes(path)?path:'home'
-  if(next==='student' && page.value!=='student')lastTeacher.value=page.value
-  if(modal.value)close()
-  if(next==='student')notification.value=''
-  page.value=next;menu.value=false
-  document.title=sideTitle.value+' · 知序'
+ const key=location.hash.slice(1)
+ const next=nav.find(n=>n.key===key)??nav[0]
+ if(next.key==='student'&&page.value!=='student')lastTeacher.value=page.value
+ if(modal.value)close()
+ if(next.key==='student')notification.value=''
+ page.value=next.key
+ menu.value=false
+ document.title=next.name+' · 知序'
 }
-function navigate(dest){
-  if(location.hash!=='#'+dest)location.hash=dest
-  route()
-  window.scrollTo(0,0)
-  nextTick(()=>head.value?.focus({preventScroll:true}))
+function navigate(key){
+ if(location.hash!=='#'+key)location.hash=key
+ route()
+ window.scrollTo(0,0)
+ nextTick(()=>head.value?.focus({preventScroll:true}))
 }
-function outside(e){
- if(!e.target.closest('.profile'))menu.value=false
+function outside(e){if(!e.target.closest('.profile'))menu.value=false}
+function escape(e){if(e.key==='Escape')menu.value=false}
+onMounted(()=>{route();window.addEventListener('hashchange',route);document.addEventListener('click',outside);document.addEventListener('keydown',escape)})
+onBeforeUnmount(()=>{clearTimeout(toastTimer);window.removeEventListener('hashchange',route);document.removeEventListener('click',outside);document.removeEventListener('keydown',escape)})
+function setFilters(part){
+ Object.assign(filters,part)
+ if(filtered.value.length&&!filtered.value.some(r=>r.id===selected.value))selected.value=filtered.value[0].id
 }
-function esc(e){if(e.key==='Escape')menu.value=false}
-onMounted(()=>{route();window.addEventListener('hashchange',route);document.addEventListener('click',outside);document.addEventListener('keydown',esc)})
-onBeforeUnmount(()=>{window.removeEventListener('hashchange',route);document.removeEventListener('click',outside);document.removeEventListener('keydown',esc)})
+function resetQueue(id,mode){
+ selected.value=id??pending.value[0]?.id??state.value.rows[0].id
+ setFilters({mode:mode??(selectedRow.value.ok?'all':'pending'),question:'all',term:''})
+}
+function switchClass(n){
+ size.value=n
+ menu.value=false
+ student.value='S01'
+ kind.value='all'
+ Object.assign(boardSelection,{student:'S01',band:null})
+ resetQueue()
+ notification.value=''
+ window.scrollTo(0,0)
+}
 function board(k='all'){
-  kind.value=k;navigate('board')
+ kind.value=k
+ boardSelection.band=null
+ navigate('board')
 }
-function review(id,mode){
-  selected.value=id??pending.value[0]?.id??state.rows[0].id
-  filter.value=mode??(selectedRow.value.ok?'all':'pending')
-  navigate('review')
-}
+function review(id,mode){resetQueue(id,mode);navigate('review')}
 function studentView(id){student.value=id;navigate('student')}
 function goto(key){
-  if(key==='board')board()
-  if(key==='review')review()
-  if(key==='home')navigate('home')
+ if(key==='student')return studentView(previewStudent.value)
+ if(key==='board')return navigate('board')
+ if(key==='review'&&(page.value!=='home'&&page.value!=='review'||!filtered.value.length))return review()
+ navigate(key)
 }
 function open(name){
-  modal.value=name;menu.value=false;error.value=''
-  nextTick(()=>{if(!dialog.value.open)dialog.value.showModal();document.body.style.overflow='hidden'})
+ modal.value=name;menu.value=false;error.value=''
+ nextTick(()=>{
+  if(!dialog.value.open)dialog.value.showModal()
+  dialog.value.scrollTop=0
+  document.body.style.overflow='hidden'
+ })
 }
-function close(){
-  modal.value=''
-  dialog.value.close()
-  document.body.style.overflow=''
-}
+function close(){modal.value='';dialog.value.close();document.body.style.overflow=''}
 function changeScore(){
-  const r=selectedRow.value
-  Object.assign(form,{score:r.score,advice:r.advice,cause:r.cause,publicBasis:r.publicBasis,reason:''})
-  open('edit')
+ const r=selectedRow.value
+ const draft=buffers.value[r.id]
+ Object.assign(form,{score:draft?draft.score:r.score,advice:draft?draft.advice:r.advice,cause:r.cause,publicBasis:r.publicBasis,reason:''})
+ open('edit')
 }
 const change=computed(()=>Number(form.score)-selectedRow.value.score)
-const oldPerson=computed(()=>summary(state.rows.filter(x=>x.student===selectedRow.value.student)))
-const oldK=computed(()=>summary(state.rows.filter(x=>x.k===selectedRow.value.k)))
+const oldPerson=computed(()=>summary(state.value.rows.filter(x=>x.student===selectedRow.value.student)))
+const oldK=computed(()=>summary(state.value.rows.filter(x=>x.k===selectedRow.value.k)))
 function editScore(){
-  try{
-    edit(state,selected.value,form,form.reason)
-    student.value=selectedRow.value.student
-    close();filter.value='pending'
-    toast('修订已保存，请重新确认本项')
-  }catch(e){error.value=e.message}
+ try{edit(state.value,selected.value,form,form.reason)}
+ catch(e){error.value=e.message;return}
+ delete buffers.value[selected.value]
+ student.value=selectedRow.value.student
+ close()
+ if(filters.mode==='done'||!filtered.value.some(r=>r.id===selected.value))resetQueue(selected.value,'pending')
+ else setFilters({mode:'pending'})
+ toast('修订已保存，请重新确认本项')
 }
 function pointForWork(){
-  form.score=1;form.reason='本次获准给列式分'
-  form.publicBasis='列式正确得 1 分，计算结果有误。'
+ form.score=1;form.reason='本次获准给列式分'
+ form.publicBasis='列式正确得 1 分，计算结果有误。'
+}
+function checkUncommitted(){
+ const [id]=Object.keys(buffers.value)
+ if(!id)return false
+ review(id)
+ toast('请先保存或撤销这项修改')
+ return true
 }
 function nextAction(){
-  if(state.locked)open('correct')
-  else if(pending.value.length)review()
-  else open(state.approved?'publish':'approve')
+ if(state.value.locked)open('correct')
+ else if(pending.value.length)review()
+ else if(!checkUncommitted())open(state.value.approved?'publish':'approve')
 }
-function advance(){
-  if(pending.value.length){
-    selected.value=pending.value[0].id;filter.value='pending'
-    toast('已确认，正在查看下一项')
-  }else{
-    filter.value='all';toast('12 项已全部确认，可以确认整稿')
-  }
-  window.scrollTo(0,0)
+function startBulk(){if(!checkUncommitted())open('bulk')}
+function advance(next){
+ if(pending.value.length){
+  if(next&&filtered.value.some(r=>r.id===next&&!r.ok))selected.value=next
+  else if(filtered.value.some(r=>!r.ok))selected.value=filtered.value.find(r=>!r.ok).id
+  else if(filters.question!=='all'||filters.term){
+   if(filtered.value.length)selected.value=filtered.value[0].id
+   toast('当前筛选内的待复核项已处理完')
+   window.scrollTo(0,0)
+   return
+  }else resetQueue()
+  toast('已确认，正在查看下一项')
+ }else{
+  resetQueue(selected.value,'all')
+  toast(stat.value.points+' 项已全部确认，可以确认整稿')
+ }
+ window.scrollTo(0,0)
 }
 function accept(){
-  confirmOne(state,selected.value)
-  advance()
+ if(buffers.value[selected.value])return changeScore()
+ const next=stepFrom(filtered.value.filter(r=>!r.ok),selected.value)
+ confirmOne(state.value,selected.value)
+ advance(next)
 }
 function confirmDialog(){
-  const what=modal.value
-  if(what==='edit')return editScore()
-  close()
-  switch(what){
-    case 'bulk':bulk(state);advance();break
-    case 'approve':approve(state);toast('已确认整稿，发布后学生可见');break
-    case 'publish':release(state);toast('第 '+state.version+' 版已发布，学生反馈已更新');break
-    case 'correct':correct(state);review();toast('已创建更正稿，原发布版仍可查看');break
-    case 'reset':
-    case 'fresh':
-      Object.assign(state,demo(what==='fresh'));student.value='S01';selected.value='S01-Q2';filter.value='pending'
-      navigate('home');toast(what==='fresh'?'已切换至首次复核':'已恢复演示数据');break
-  }
+ const what=modal.value
+ if(what==='edit')return editScore()
+ close()
+ switch(what){
+  case 'bulk':bulk(state.value);advance();break
+  case 'approve':approve(state.value);toast('已确认整稿，发布后学生可见');break
+  case 'publish':release(state.value);toast('第 '+state.value.version+' 版已发布，学生反馈已更新');break
+  case 'correct':correct(state.value);review();toast('已创建更正稿，原发布版仍可查看');break
+  case 'reset':
+  case 'fresh':
+   classes[size.value]=classroom(size.value,what==='fresh')
+   notes[size.value]={}
+   switchClass(size.value)
+   navigate('home')
+   toast(what==='fresh'?'已切换至首次复核':'已恢复演示数据')
+   break
+ }
 }
-const editsInDraft=computed(()=>state.rows.filter(r=>r.changed))
+const editsInDraft=computed(()=>state.value.rows.filter(r=>r.changed))
 function scoreChange(scope){
-  const rows=state.rows.filter(r=>!scope||r.id===scope||r.student===scope)
+  const rows=state.value.rows.filter(r=>!scope||r.id===scope||r.student===scope)
   const total=summary(rows).total
   const original=rows.reduce((sum,r)=>{
-    const events=state.history.filter(e=>e.version===revision.value&&e.id===r.id)
+    const events=state.value.history.filter(e=>e.version===revision.value&&e.id===r.id)
     return sum+(events.length?events.at(-1).before.score:r.score)
   },0)
   return original===total?String(total):original+' → '+total
 }
 const dialogs={edit:['修改复核结果','保存修订'],bulk:['批量确认普通项','确认所选项'],approve:['确认整稿','确认整稿'],publish:['发布学习反馈','确认发布'],correct:['新建更正稿','创建更正稿'],reset:['恢复演示数据','恢复演示'],fresh:['从首次复核开始','重新开始'],help:['原型体验指南',''],trace:['分析轨迹',''],history:['修订记录','']}
 const dialogInfo=computed(()=>modal.value?dialogs[modal.value]:['',''])
-const traceSteps=[
-  ['校验作业清单','3 份提交与 4 个评分点逐项核对，12 条记录完整。'],
-  ['确定性判分','按数值相等规则核对 9 条已答记录。7 项正确，2 项失分，另有 3 项未答。'],
+const traceSteps=computed(()=>{
+ const initial=state.value.rows.map(r=>({...r,score:r.original}))
+ const t=summary(initial)
+ const correct=initial.filter(r=>r.score===r.max).length
+ const evidence=initial.filter(r=>r.initialCause).length
+ return [
+  ['校验作业清单',size.value+' 份提交与 '+points.length+' 个评分点逐项核对，'+t.points+' 条记录完整。'],
+  ['确定性判分','按数值相等规则核对 '+t.answered+' 条已答记录。'+correct+' 项正确，'+(t.answered-correct)+' 项失分，另有 '+(t.points-t.answered)+' 项未答。'],
   ['选择诊断工具','S02 的第 1 题命中列式规则。S01 的第 2 题进入方法比对，匹配到算术平均数的步骤。'],
-  ['核查候选依据','两条引文均来自对应原答。初判总分 18/30，已核对得分范围与覆盖情况。'],
-  ['交给教师复核','判分和候选已冻结。教师的修改只更新草稿，整稿确认后才能发布。']
-]
+  ['核查候选依据',evidence+' 项有解题过程，其余失分项不推测错因。初判总分 '+t.total+'/'+t.max+'。'],
+  ['交给教师复核','初判已冻结。修改只更新草稿，整稿确认后才能发布。']
+ ]
+})
 </script>
 <template>
-<div class="workbook" :class="{'student-mode':page==='student'}">
- <aside class="rail">
-  <button class="brand" @click="navigate(page==='student'?'student':'home')" aria-label="知序首页">
-   <LibraryBig :size="29" :stroke-width="2.5"/>知序
+<header class="topbar">
+ <button class="identity" aria-label="知序首页" @click="goto(page==='student'?'student':'home')"><Origami/>知序</button>
+ <nav aria-label="页面导航">
+  <button v-for="t in nav" :key="t.key" :class="{live:page===t.key}" :aria-current="page===t.key?'page':undefined" @click="goto(t.key)">
+   <component :is="t.icon"/>{{t.short}}<span v-if="t.key==='review'&&pending.length&&page!=='student'" class="top-count">{{pending.length}}</span>
   </button>
-  <nav v-if="page!=='student'" aria-label="教师页面">
-   <small class="rail-label">教学空间</small>
-   <button v-for="n in nav" :key="n.key" :class="{chosen:page===n.key}" :aria-current="page===n.key?'page':undefined" @click="goto(n.key)">
-    <component :is="n.icon"/>{{n.short}}<span v-if="n.key==='review'&&pending.length" class="counter">{{pending.length}}</span>
+ </nav>
+ <div class="toptools">
+  <label class="choose-size">
+   <select aria-label="选择模拟班级" :value="size" @change="switchClass(Number($event.target.value))">
+    <option :value="32">32 人模拟班</option><option :value="3">3 人样例</option>
+   </select><ChevronDown/>
+  </label>
+  <button v-if="page!=='student'" class="toolbtn" @click="open('history')" title="修订记录" aria-label="修订记录"><History/></button>
+  <button v-if="page!=='student'" class="toolbtn" @click="open('trace')" title="分析轨迹" aria-label="分析轨迹"><Workflow/></button>
+  <button v-if="page==='student'" class="teacher-switch" @click="navigate(lastTeacher)"><ArrowLeftRight/>教师视角</button>
+  <div class="profile">
+   <button class="me" aria-label="身份与演示设置" :aria-expanded="menu" @click="menu=!menu">
+    <span>{{page==='student'?student:'林'}}</span><b>{{page==='student'?people.find(p=>p.student===student).name:'林老师'}}</b><ChevronDown/>
    </button>
-  </nav>
-  <div v-if="page!=='student'" class="rail-group">
-   <small class="rail-label">作业记录</small>
-   <button @click="open('trace')"><Workflow/>分析轨迹</button>
-   <button @click="open('history')"><History/>修订记录</button>
-  </div>
-  <div v-else class="rail-group identities">
-   <small class="rail-label">演示身份</small>
-   <button v-for="s in students" :key="s" :aria-pressed="student===s" :class="{chosen:student===s}" @click="studentView(s)">
-    <GraduationCap/>学生 {{s}}
-   </button>
-  </div>
-  <div class="rail-foot">
-   <button class="help" @click="open('help')"><CircleHelp/>使用说明</button>
-   <div class="profile">
-      <button class="me" aria-label="身份与演示设置" :aria-expanded="menu" @click="menu=!menu">
-       <span class="avatar" :class="{student:page==='student'}">{{page==='student'?student.slice(1):'林'}}</span>
-       <b>{{page==='student'?student:'林老师'}}</b><ChevronDown :size="15"/>
-      </button>
-      <Transition name="float"><div class="pop" v-if="menu">
-       <small>演示身份</small>
-       <button @click="navigate(lastTeacher)"><UserRound/>林老师 · 教师<Check v-if="page!=='student'"/></button>
-       <button v-for="s in students" :key="s" @click="studentView(s)"><GraduationCap/>{{s}} · 学生<Check v-if="page==='student'&&student===s"/></button>
-       <hr/><button @click="open('help')"><CircleHelp/>体验指南</button>
-       <button @click="open('fresh')"><Play/>从首次复核开始</button>
-       <button @click="open('reset')"><RotateCcw/>恢复演示数据</button>
-      </div></Transition>
+   <Transition name="float">
+    <div v-if="menu" class="pop">
+     <small>演示身份</small>
+     <button @click="navigate(lastTeacher)"><UserRound/>林老师 · 教师<Check v-if="page!=='student'"/></button>
+     <div class="name-list">
+      <button v-for="p in people" :key="p.student" @click="studentView(p.student)"><GraduationCap/>{{p.student}} · {{p.name}}<Check v-if="page==='student'&&student===p.student"/></button>
      </div>
-  </div>
- </aside>
- <div class="workspace">
-  <header class="context">
-   <div class="crumbs"><span>统计学基础</span><ChevronRight/>C01 班<ChevronRight/>作业 01<span v-if="page==='board'||page==='review'"> · 描述统计</span></div>
-   <div class="tools">
-    <span class="demo">模拟数据</span>
-    <button class="switch" @click="page==='student'?navigate(lastTeacher):studentView(previewStudent)">
-     <ArrowLeftRight :size="16"/>{{page==='student'?'教师视角':previewStudent+' 学生视角'}}
-    </button>
-   </div>
-  </header>
-  <main ref="head" tabindex="-1">
-   <Transition name="page" mode="out-in">
-    <div :key="page" class="screen" :class="page">
-     <div class="pagehead" v-if="page!=='student'">
-      <div>
-       <div class="title">
-        <h1>{{page==='home'?'描述统计':sideTitle}}</h1>
-        <span class="edition">第 {{revision}} 版{{state.locked?'已发布':state.approved?'待发布':'草稿'}}</span>
-       </div>
-       <div v-if="page==='home'" class="summary">
-        <span>{{students.length}} 人提交</span><span>已答 {{stat.answered}} / {{stat.points}} 项</span><span>班级总分 {{stat.total}} / {{stat.max}}</span>
-       </div>
-       <div class="summary" v-else-if="page==='board'">
-        <span>班级总分 {{stat.total}} / {{stat.max}}</span><span>已答得分率 {{percent(stat.rate)}}（{{stat.total}}/{{stat.answeredMax}}）</span>
-       </div>
-      </div>
-      <div class="actions">
-       <button class="btn primary" v-if="page!=='review'" @click="nextAction">
-        <Send v-if="state.approved&&!state.locked"/>{{stepLabel}}<ArrowRight v-if="!state.approved||state.locked"/>
-       </button>
-       <button v-if="page==='review'" class="btn outline" @click="open('history')"><History/>修订记录</button>
-      </div>
-     </div>
-     <div v-if="page==='home'" class="spreadsheet">
-      <div class="main-col">
-       <section class="inbox">
-        <div class="spread section-head">
-         <h2>待复核作答<span class="total">{{pending.length}}</span></h2>
-         <button class="link" @click="review(undefined,'all')">全部评分项<ArrowRight/></button>
-        </div>
-        <button v-for="row in priority" :key="row.id" class="task" @click="review(row.id)">
-         <span class="task-info">
-          <span class="byline"><b>{{row.student}}</b><span>{{label(row.q)}}</span><span>{{concepts[row.k]}}</span></span>
-          <span class="original" v-if="row.process">“{{row.process}}”</span>
-          <span class="original" v-else>{{row.blank?'未作答':'作答 '+row.value}}</span>
-          <span class="annotation"><CornerDownRight :size="15"/>{{row.changed?'教师修订':row.k==='K2'?'模型建议':'规则判定'}}<i></i>{{row.cause||(row.changed?'修改后待确认':'无法归因')}}</span>
-         </span>
-         <span class="review-link"><span class="points"><b>{{row.score}}</b> / {{row.max}} 分</span><span class="proceed">复核 <ArrowRight :size="16"/></span></span>
-        </button>
-        <div v-if="!priority.length" class="empty"><CircleCheck :size="24"/><b>{{pending.length?'需逐项复核的作答已确认':'全部评分项已确认'}}</b></div>
-        <button class="task-foot link" v-if="normalRows.length" @click="open('bulk')"><ListChecks/>批量确认其余 {{normalRows.length}} 项 <ChevronRight/></button>
-       </section>
-       <section class="roster">
-        <div class="spread section-head">
-         <h2>学生成绩册</h2>
-         <span class="sub">{{state.published?'学生可见第 '+state.version+' 版':'尚未发布'}}</span>
-        </div>
-        <div class="student-row rowhead"><span>学生</span><span>{{state.locked?'已发布得分':'草稿得分'}}</span><span>已答项</span><span>待复核</span><span>个人反馈</span></div>
-        <div v-for="s in students" :key="s" class="student-row">
-         <b>{{s}}</b>
-         <span>{{summary(state.rows.filter(x=>x.student===s)).total}} <small>/ 10</small></span>
-         <span>{{summary(state.rows.filter(x=>x.student===s)).answered}} <small>/ {{points.length}}</small></span>
-         <span>{{pending.filter(x=>x.student===s).length}} 项</span>
-         <button v-if="state.published" class="link" @click="studentView(s)">查看<ArrowUpRight/></button><span v-else class="sub">未发布</span>
-        </div>
-       </section>
-      </div>
-      <aside class="margin-col">
-       <section class="progress-card">
-        <div class="spread section-head"><h2>复核进度</h2><span class="progress-value">{{confirmed}} <small>/ {{stat.points}}</small></span></div>
-        <div class="mini-grid">
-         <div class="mini-line labels"><span></span><span v-for="p in points" :key="p">{{p}}</span></div>
-         <div class="mini-line" v-for="s in students" :key="s">
-          <span>{{s}}</span>
-          <button v-for="r in state.rows.filter(x=>x.student===s)" :key="r.id" :class="{ok:r.ok}"
-           :aria-label="s+' '+label(r.q)+(r.ok?' 已确认':' 待复核')" :title="s+' '+label(r.q)+(r.ok?' 已确认':' 待复核')" @click="review(r.id)">
-           <component :is="r.ok?Check:PencilLine" :size="16"/>
-          </button>
-         </div>
-        </div>
-        <div class="legend"><span><i></i>待复核 {{pending.length}}</span><span><i></i>已确认 {{confirmed}}</span></div>
-       </section>
-       <section class="knowledge-card">
-        <div class="spread section-head"><h2>知识点表现</h2><button class="link" @click="board()">看板<ArrowUpRight/></button></div>
-        <StatsBars :rows="state.rows" @open="board"/>
-       </section>
-       <div class="quick-records">
-        <button class="link" @click="open('trace')"><Workflow/>分析轨迹</button>
-        <button class="link" @click="open('history')"><History/>修订记录</button>
-       </div>
-      </aside>
-     </div>
-  <Board v-if="page==='board'" :rows="state.rows" v-model:kind="kind" @review="review"/>
-  <Review v-if="page==='review'" :state="state" :row="selectedRow" :pending="pending" :normalRows="normalRows" v-model:filter="filter"
-    @choose="selected=$event" @edit="changeScore" @bulk="open('bulk')" @accept="accept" @next="nextAction" @first="review()" @trace="open('trace')"/>
-  <Student v-if="page==='student'" :key="student+'-'+state.version" :student="student" :rows="currentResults" :version="state.version"/>
+     <hr/>
+     <template v-if="page!=='student'">
+      <button @click="open('trace')"><Workflow/>分析轨迹</button>
+      <button @click="open('history')"><History/>修订记录</button>
+     </template>
+     <button @click="open('help')"><CircleHelp/>体验指南</button>
+     <button @click="open('fresh')"><Play/>从首次复核开始</button>
+     <button @click="open('reset')"><RotateCcw/>恢复演示数据</button>
     </div>
    </Transition>
-  </main>
+  </div>
  </div>
-</div>
+</header>
+<main ref="head" tabindex="-1">
+ <Transition name="swap" mode="out-in">
+  <TeacherDesk v-if="page==='home'||page==='review'" :key="'teacher'+size" :reviewing="page==='review'"
+   :state="state" :people="people" :list="filtered" :active="selectedRow" :pending="pending" :normal-count="normalRows.length"
+   :filters="filters" :stat="stat" :edition="edition" :step-label="stepLabel" :buffers="buffers"
+   @review-current="navigate('review')" @filter="setFilters" @choose="selected=$event" @review="review" @board="board" @student="studentView"
+   @edit="changeScore" @bulk="startBulk" @accept="accept" @next="nextAction" @open="open"
+   @buffer="v=>buffers[selected]=v" @discard="delete buffers[selected]"/>
+  <Board v-else-if="page==='board'" :key="'board'+size" :rows="state.rows" :people="people" :pending-count="pending.length"
+   :edition="edition" :step-label="stepLabel" :restore="boardSelection" @inspect="Object.assign(boardSelection,$event)"
+   v-model:kind="kind" @review="review" @next="nextAction"/>
+  <Student v-else :key="size+'-'+student+'-'+state.version" :student="student" :name="people.find(p=>p.student===student).name" :rows="currentResults" :version="state.version"/>
+ </Transition>
+</main>
 <dialog ref="dialog" class="dialog" :class="{tall:modal==='edit'}" aria-labelledby="dialogtitle" @cancel.prevent="close" @click.self="close">
  <div v-if="modal" class="dialog-body">
   <div class="spread"><h2 id="dialogtitle">{{dialogInfo[0]}}</h2><button class="ic" @click="close" aria-label="关闭"><X/></button></div>
@@ -348,10 +318,14 @@ const traceSteps=[
     </div>
     <div v-if="!state.history.length" class="empty"><History :size="30"/><b>暂无修订记录</b><span>修改分数、错因或建议后会在此留存。</span></div>
   </div>
+  <div v-else-if="modal==='help'&&page==='student'" class="prose">
+    <p>从右上角切换模拟身份。每名学生只显示自己最新一版已发布的反馈。</p>
+    <p>点题号或知识点查看原答、老师的批注和建议。在第 2 题移动数轴上的最后一个数，比较均值和中位数。补练不改变作业得分。</p>
+  </div>
   <div v-else-if="modal==='help'" class="prose">
-    <p>这是基于 3 名学生、4 个评分点的交互原型。数据只保留在本次页面中，刷新会恢复演示。</p>
+    <p>顶部可以选择 32 人模拟班或 3 人样例。各班独立保留本次修改，刷新页面会恢复初始数据。</p>
     <h3>体验一次改分</h3>
-    <p>打开 S02 的第 1 题，点击「修改结果」，采用列式给分示例。保存后，回到看板核对班级总分从 18 升至 19，已答仍为 9/12 点。</p>
+    <p>打开 S02 的第 1 题，点击「修改结果」，采用列式给分示例。保存后，到看板核对班级总分。32 人模拟班从 236 升至 237，3 人样例从 18 升至 19，已答项数不变。</p>
     <h3>查看发布前后的差别</h3>
     <p>默认第 1 版已发布，第 2 版复核中。确认剩余项、确认整稿，再模拟发布。学生视角只展示当前发布版。</p>
     <button class="btn light" @click="open('fresh')">从首次复核开始</button>
@@ -359,22 +333,22 @@ const traceSteps=[
   <div v-else class="prose">
     <template v-if="modal==='bulk'">
      <p>批量确认 {{normalRows.length}} 项，包括 {{normalRows.filter(r=>!r.blank).length}} 项满分和 {{normalRows.filter(r=>r.blank).length}} 项未答。失分项和教师修订项须逐条确认。</p>
-     <p class="hint">{{normalRows.map(r=>r.id).join('　')}}</p>
+     <p class="hint batch-list">{{normalRows.map(r=>r.id).join('　')}}</p>
     </template>
     <template v-else-if="modal==='approve'||modal==='publish'">
       <p>描述统计　C01 班　·　第 {{revision}} 版　修订 {{state.rev}}</p>
-      <div class="modal-stats"><b>班级 {{scoreChange()}} / {{stat.max}} 分</b><span>已确认 {{confirmed}} / 12 项</span></div>
+      <div class="modal-stats"><b>班级 {{scoreChange()}} / {{stat.max}} 分</b><span>已确认 {{confirmed}} / {{stat.points}} 项</span></div>
       <StatsBars :rows="state.rows" readonly/>
       <div class="event" v-for="r in editsInDraft" :key="r.id">
         <b>{{r.student}} · {{label(r.q)}}　{{scoreChange(r.id)}} / {{r.max}} 分</b><p>个人总分　{{scoreChange(r.student)}} / 10 分（草稿）</p>
-        <p>{{r.publicBasis}}</p><p>{{r.advice}}</p>
+        <p>{{r.publicBasis}}</p><p v-if="r.cause">{{r.cause}}</p><p>{{r.advice}}</p>
       </div>
       <p v-if="modal==='approve'">确认后仍可返回修改，改动会使整稿确认失效。学生需在发布后才能看到新结果。</p>
-      <p v-else>模拟发布后，3 位学生将同时看到新版个人反馈。后续修改需另建更正稿。</p>
+      <p v-else>模拟发布后，{{size}} 位学生将同时看到新版个人反馈。后续修改需另建更正稿。</p>
     </template>
     <p v-else-if="modal==='correct'">将从第 {{state.version}} 版复制一份草稿。复核状态将重置，学生继续查看原版，直到新稿发布。</p>
-    <p v-else-if="modal==='reset'">清空本次演示修改，恢复到第 1 版已发布、第 2 版尚有 2 项待复核的状态。</p>
-    <p v-else-if="modal==='fresh'">清空本次演示修改，开始一份未发布的作业。12 个评分点将全部回到待确认状态。</p>
+    <p v-else-if="modal==='reset'">清空当前 {{size}} 人班的演示修改，恢复到第 1 版已发布、第 2 版复核中的状态。</p>
+    <p v-else-if="modal==='fresh'">清空当前 {{size}} 人班的演示修改，开始一份未发布的作业。{{stat.points}} 个评分点将全部回到待确认状态。</p>
   </div>
   <div class="dialog-actions" v-if="dialogInfo[1]">
     <button class="btn outline" @click="close">取消</button>

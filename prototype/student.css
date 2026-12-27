@@ -1,0 +1,176 @@
+.student-view{--gutter:clamp(45px,5.4vw,106px);--side:clamp(40px,5.8vw,110px);--full:calc(100dvh - var(--bar));display:grid;grid-template-columns:43% 57%;grid-template-rows:auto 1fr;min-height:var(--full)}
+.not-yet{min-height:calc(100dvh - var(--bar));padding:6vw;text-align:center;display:grid;align-content:center;justify-items:center;gap:12px;color:var(--muted)}
+.not-yet svg{width:36px;height:36px;color:var(--blue)}
+.not-yet h1{font-size:26px;color:var(--ink)}
+.learn-text,.student-feedback{grid-column:1;padding-inline:var(--gutter);min-width:0;scroll-margin-top:var(--bar)}
+.learn-text{padding-top:clamp(32px,6vh,90px)}
+.lesson .learn-text{min-height:var(--full);display:flex;flex-direction:column;justify-content:center;padding-block:clamp(28px,5vh,68px)}
+.overall{color:var(--muted);font-size:14px}
+.student-score{white-space:nowrap}
+.student-score strong{font-size:25px;color:var(--ink);line-height:1}
+.choices{display:grid;grid-template-columns:repeat(4,1fr);margin-top:12px;border-bottom:1px solid var(--line)}
+.choices button{flex-direction:column;gap:2px;font-size:14px;padding:9px 0;position:relative}
+.choices button:after{content:'';position:absolute;inset:auto 0 -1px;height:2px;background:var(--blue);transform:scaleX(0);transition:transform .18s}
+.choices button[aria-pressed=true]{color:var(--blue);font-weight:600}
+.choices button[aria-pressed=true]:after{transform:scaleX(1)}
+.question-score{font-size:13px;font-weight:400;opacity:.8}
+.short-label{display:none}
+.course{font-size:14px;color:#5b6373;gap:12px;margin-top:clamp(28px,5vh,64px)}
+.course span{opacity:.55}
+.learn-text h1{font-size:clamp(42px,4.36vw,90px);letter-spacing:-.05em;line-height:1.27;font-weight:750;margin-top:clamp(20px,3vh,44px)}
+.learn-text h1 em{font-style:normal;color:var(--blue);font-size:1.09em}
+.learn-text>p{font-size:17px;line-height:1.95;color:#454d5b;max-width:27em;margin-top:26px}
+.challenge{margin-top:clamp(26px,4vh,44px);padding-top:26px;border-top:1px solid #dbe0ea}
+.challenge h3{font-size:17px}
+.answer-buttons{margin-top:18px}
+.answer-buttons button{min-height:44px;padding-inline:18px}
+.answer-buttons button[aria-pressed=true]{background:#101824;color:white;border-color:#101824}
+.challenge p,.practice p{margin-top:12px;font-size:14px;color:var(--blue);line-height:1.8}
+.jump{align-self:flex-start;font-size:14px;margin-top:22px;color:var(--blue)}
+.jump svg{width:16px}
+
+.experiment,.student-view:not(.lesson) .knowledge-card{background:#1646cf;color:white;display:flex;flex-direction:column;grid-column:2}
+.experiment{grid-row:1;padding:clamp(52px,8vh,105px) var(--side);justify-content:space-between;gap:34px}
+.experiment :focus-visible,.student-view:not(.lesson) :deep(.knowledge:focus-visible){outline-color:white}
+.experiment h2{font-size:19px;letter-spacing:.01em}
+.experiment .between .row{gap:20px}
+.experiment .between button{font-size:14px;gap:6px}
+.experiment .between svg{width:16px;transition:transform .18s}
+.up{transform:rotate(180deg)}
+.numberfield{position:relative;min-height:298px;flex:1;max-height:550px;overflow:clip;overflow-clip-margin:6px;background-image:radial-gradient(#ffffff30 .9px,transparent .95px);background-size:18px 18px}
+.track{position:absolute;top:50%;left:2%;right:2%;height:2px;background:#b6d1ff}
+.pointer,.ball,.track input,.ticks,.marker{position:absolute}
+.marker{inset:0;transition:transform .16s ease-out;pointer-events:none}
+.track:has(input:active) .marker{transition:none}
+.ticks{inset:0;display:flex;justify-content:space-between}
+.ticks span{width:1px;height:12px;background:#bfcefa}
+.ticks small{display:block;width:24px;text-align:center;margin-left:-12px;padding-top:20px;color:#c8d8ff;font-size:13px}
+.pointer{white-space:nowrap;font-size:14px;border-left:1px dashed #dce8ff;padding-left:12px}
+.pointer b{display:block;font-size:32px;letter-spacing:-1px;line-height:1.2}
+.mean{height:110px;bottom:1px;line-height:1.3}
+.mean:after{content:'';border:6px solid transparent;border-top:9px solid #dce7ff;position:absolute;bottom:-7px;left:-6px}
+.median{left:calc(200% / 7);top:2px;padding-top:70px}
+.ball{display:grid;place-items:center;top:0;transform:translate(-50%,-50%);width:53px;height:53px;border-radius:50%;background:white;color:#1641ac;font-weight:650;font-size:23px;box-shadow:0 4px 10px #00197126}
+.first{left:calc(100% / 7)}
+.middle{left:calc(200% / 7);outline:1px solid #dae8ff;outline-offset:5px}
+.last{background:#111d40;color:white;box-shadow:0 4px 20px #00237d55}
+.last svg{position:absolute;right:-23px;opacity:.8}
+.track input{margin:0;appearance:none;min-width:0;top:-26px;height:53px;left:calc(300% / 7 - 26px);width:calc(300% / 7 + 52px);background:transparent;cursor:grab}
+.track input:active{cursor:grabbing}
+.track input::-webkit-slider-thumb{appearance:none;background:transparent;width:52px;height:53px;border:0}
+.track input::-moz-range-thumb{background:transparent;width:52px;height:53px;border:0}
+.numberbuttons{justify-content:center;gap:13px}
+.numberbuttons span{font-size:14px;margin-right:6px;color:#dde5ff}
+.numberbuttons button{border:1px solid #b7ccff70;border-radius:50%;width:35px;height:35px}
+.numberbuttons b{width:25px;text-align:center;font-size:18px}
+.equations{border-top:1px solid #ffffff48;padding-top:26px;display:grid;grid-template-columns:1.25fr 1fr;gap:15px}
+.equations span,.equations strong{display:block}
+.equations span{font-size:14px;color:#d5e3ff}
+.equations strong{font:500 clamp(18px,1.6vw,32px)/1.5 Cambria,serif;margin-top:10px}
+.equations u{text-underline-offset:7px}
+
+.student-feedback{padding-block:22px 54px;overflow-wrap:anywhere}
+.student-feedback h1{font-size:clamp(28px,2.5vw,52px);letter-spacing:-.03em;line-height:1.4;text-wrap:balance}
+.student-feedback h2{font-size:22px}
+.my-answer{flex-wrap:wrap;gap:12px;margin:22px 0 10px}
+.my-answer>span:first-child,.student-basis{font-size:14px;color:var(--muted)}
+.student-basis{line-height:1.7}
+.my-answer b{font-size:20px}
+.ink{border-left:1px solid #d3dceb;padding-left:15px}
+.annotation-line{border-left:3px solid var(--blue);padding-left:16px;margin-top:25px;line-height:1.8}
+.annotation-line h3{font-size:14px;color:var(--blue);margin-bottom:4px}
+.annotation-line p{white-space:pre-line}
+.practice{border-top:1px solid var(--line);margin-top:24px;padding-top:20px}
+.practice label{display:block;font-weight:600;margin-bottom:12px}
+.practice small{font-weight:400;margin-left:8px;color:var(--muted)}
+.practice input{padding:0 12px;border:1px solid #ccd4e0;border-radius:7px;min-width:0;flex:1;height:44px;font-size:16px}
+.practice .solid{min-height:44px}
+.knowledge-card{grid-column:2;padding:48px var(--side)}
+.knowledge-card h2{margin-bottom:22px}
+.knowledge-card .note{margin-top:20px}
+.lesson .student-feedback{padding-top:48px}
+.student-view:not(.lesson) .knowledge-card{grid-row:1/3;justify-content:center;--muted:#dce7ff}
+.rate{border-bottom:1px solid #ffffff48;padding-bottom:26px;margin-bottom:34px}
+.rate strong{display:block;font-size:clamp(46px,5vw,80px);line-height:1.25;letter-spacing:-.04em;margin-top:12px}
+.rate span{color:var(--muted)}
+.rate~:deep(.bars .knowledge),.rate~:deep(.bars .knowledge b){color:white}
+.rate~:deep(.bars .bar:not(.striped)){background:#ffffff36}
+.rate~:deep(.bars .bar i){background:white}
+.rate~:deep(.bars .bar.striped){background:repeating-linear-gradient(120deg,#ffffff45 0 4px,transparent 4px 7px)}
+.rate~:deep(.bars .sub),.rate~.note{color:var(--muted)}
+.student-feedback,.experiment,.course,.rate{animation:inView .21s ease-out}
+
+@media(max-height:810px) and (min-width:901px){
+ .experiment{padding-block:42px}
+ .lesson .learn-text{padding-block:25px}
+ .course,.challenge{margin-top:24px}
+ .learn-text h1{font-size:clamp(40px,4vw,60px);margin-top:16px}
+ .learn-text>p{margin-top:15px;line-height:1.75}
+ .challenge{padding-top:19px}
+ .answer-buttons,.jump{margin-top:12px}
+}
+@media(max-width:1140px){
+ .student-view{--gutter:4vw;--side:5vw}
+ .answer-buttons button{padding-inline:14px}
+}
+@media(min-width:901px) and (max-width:1000px),(max-width:420px){
+ .short-label{display:inline}
+ .long-label{display:none}
+}
+@media(max-width:900px),(pointer:coarse){
+ .numberbuttons button,.choices button,.jump,.experiment .between button{min-width:44px;min-height:44px}
+}
+@media(max-width:900px){
+ .student-view{--gutter:5vw;--side:6vw;display:block}
+ .lesson .learn-text,.learn-text{padding:23px var(--gutter) 0;min-height:0}
+ .lesson .learn-text{padding-bottom:18px}
+ .course,.challenge{margin-top:20px}
+ .learn-text h1{font-size:clamp(29px,6vw,40px);margin-top:14px}
+ .learn-text br{display:none}
+ .learn-text>p{font-size:16px;line-height:1.78;margin-top:14px;max-width:none}
+ .challenge{padding-top:17px}
+ .answer-buttons{margin-top:12px}
+ .jump{margin-top:10px}
+ .experiment{padding:34px var(--side) 44px;gap:15px}
+ .equations{margin-top:10px}
+ .student-feedback,.lesson .student-feedback,.knowledge-card{padding:25px var(--gutter) 32px}
+ .student-view:not(.lesson) .student-feedback{padding-top:15px}
+ .rate{padding-bottom:20px;margin-bottom:20px}
+}
+@media(max-width:730px){
+ .lesson .learn-text,.learn-text{padding-top:17px}
+ .lesson .learn-text{padding-bottom:8px}
+ .overall,.choices button,.course{font-size:13px}
+ .student-score strong{font-size:21px}
+ .choices{margin-top:8px}
+ .choices button{padding-block:6px}
+ .course{gap:9px}
+ .learn-text h1{font-size:clamp(29px,7vw,40px);letter-spacing:-.045em}
+ .learn-text>p{font-size:15px;margin-top:13px}
+ .challenge h3{font-size:15px}
+ .answer-buttons{gap:8px}
+ .answer-buttons .plain{flex:1;padding:0}
+ .experiment{padding:22px var(--side) 30px;gap:8px}
+ .experiment h2{font-size:17px}
+ .experiment .between .row{gap:12px}
+ .experiment .between button{gap:4px;font-size:13px}
+ .numberfield{min-height:280px}
+ .ball{width:clamp(30px,8vw,42px);height:clamp(30px,8vw,42px);font-size:16px}
+ .middle{outline-offset:2px}
+ .last svg{right:-16px;width:13px}
+ .ticks small{font-size:11px}
+ .pointer{font-size:13px;padding-left:8px}
+ .pointer b{font-size:26px}
+ .mean{height:98px}
+ .median{padding-top:62px}
+ .numberbuttons{gap:9px}
+ .equations{padding-top:18px;grid-template-columns:1.6fr 1fr}
+ .equations strong{font-size:16px;white-space:nowrap}
+ .student-feedback h2{font-size:19px}
+}
+@media(max-width:380px){
+ .learn-text h1{font-size:26px}
+ .overall{font-size:12px}
+ .equations strong{font-size:14px}
+ .experiment h2{font-size:15px}
+}

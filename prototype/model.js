@@ -17,7 +17,7 @@ const advice={
   Q3b:'四个数已经按大小排列，取中间两个数 3 和 8，再求它们的平均数。'
 }
 
-function original(s,a){
+export function original(s,a){
   const p=manifest.points.find(p=>p.point_id===a.point_id)
   const q=a.point_id, student=s.student_code, max=Number(p.max_score)
   const blank=a.status==='blank'
