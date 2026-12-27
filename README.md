@@ -2,7 +2,7 @@
 
 教师可以从班级统计定位到一道错题，核对学生原答和评分依据，修订后发布个人反馈。学生可以查看自己的作答、错因和练习建议。
 
-当前有两个独立入口。**Python 判分内核**可从清单和原答计算真实结果。**四页交互原型 v0.3** 使用 Vue 3、ECharts、Lucide 和 Vite。默认打开 32 人模拟班，右上角可切换原始 3 人样例。每人 3 道题、4 个评分项。两个班级分别保留本次修改。分析轨迹使用预设结果回放。原型仍使用前端模拟数据，尚未与 Python 内核、数据库、真实身份和模型服务连接。
+当前有三个独立入口。**T03 会话服务**通过 FastAPI 访问 PostgreSQL，提供登录、退出和作业权限查询。**Python 判分内核**可从清单和原答计算真实结果。**四页交互原型 v0.3** 使用 Vue 3、ECharts、Lucide 和 Vite。默认打开 32 人模拟班，右上角可切换原始 3 人样例。每人 3 道题、4 个评分项。两个班级分别保留本次修改。分析轨迹使用预设结果回放。原型仍使用前端模拟数据，尚未与 Python 内核、数据库、真实身份和模型服务连接。
 
 ![教师工作台](output/preview/home.png)
 
@@ -13,7 +13,7 @@
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r backend/requirements-dev.lock
-.\.venv\Scripts\python.exe -m pytest backend/tests -q
+.\.venv\Scripts\python.exe -m pytest backend/tests -m "not postgres" -q
 $sample = "docs/superpowers/specs/examples/descriptive-statistics"
 .\.venv\Scripts\python.exe -X utf8 -m backend.app --manifest "$sample/manifest.json" --answers "$sample/answers.json" --independent
 ```
@@ -23,6 +23,51 @@ $sample = "docs/superpowers/specs/examples/descriptive-statistics"
 - [导入与校验](backend/app/domain/imports.py) 解析 mock-1，数值使用普通十进制字符串，禁止重复字段。0 表示已答，未答显式传 blank。
 - [确定性判分](backend/app/domain/scoring.py) 只按标准值判分。[统计与核验](backend/app/domain/report.py) 区分分数、分母、覆盖与未答。测试预期文件不参与业务计算。
 - [M01 实际运行结果](output/verification/M01-initial-report.json) 包含 12 条初判及两级统计。按提交号 B01–B03 定位个人，再用 students 映射学生代号。rate 是保留一位小数的百分比字符串，分母为零时为 null。输出仅供本地教师侧核验，不能直接用作学生 API。
+
+## 启动 T03 会话服务
+
+在仓库根目录用 PowerShell 配置上面的虚拟环境。需要 Docker 引擎和 PostgreSQL 16 镜像。开发库仅监听本机，以下示例使用 55432 端口。线上部署、上传作业、运行 Agent 和发布报告尚未接入。
+
+### 第一次初始化
+
+使用自己的私有配置管理数据库口令和签名密钥。以下命令在当前终端生成独立随机值，**只在第一次建库时执行**。在关闭终端前用本机凭据管理工具妥善保存这些值。已有卷应使用原数据库口令，重新生成环境变量不会更改库内口令。
+
+```powershell
+$py = ".\.venv\Scripts\python.exe"
+$env:ZHIXU_PG_ADMIN_PASSWORD = & $py -c "import secrets; print(secrets.token_urlsafe(36))"
+$env:ZHIXU_DB_PASSWORD = & $py -c "import secrets; print(secrets.token_urlsafe(36))"
+$env:ZHIXU_SESSION_SECRET = & $py -c "import secrets; print(secrets.token_urlsafe(36))"
+```
+
+### 连接及运行
+
+新终端启动前恢复上面的三个私有值。使用 URL 安全的数据库口令，或对连接串中的特殊字符进行 URL 编码。以下角色 `zhixu` 在空卷初始化时创建，无超级用户权限。
+
+```powershell
+$py = ".\.venv\Scripts\python.exe"
+$env:ZHIXU_ORIGIN = "http://127.0.0.1:8000"
+$env:ZHIXU_ACCOUNTS_FILE = Join-Path $HOME "zhixu-local.credentials.json"
+$env:ZHIXU_DB_PORT = "55432"
+$env:ZHIXU_DATABASE_URL = "postgresql+psycopg://zhixu:$($env:ZHIXU_DB_PASSWORD)@127.0.0.1:$($env:ZHIXU_DB_PORT)/zhixu_local"
+docker compose up -d --wait db
+& $py -m alembic -c backend/alembic.ini upgrade head
+# 仅在第一次使用空成员库时执行下一行。逐个输入演示账号的私有口令。
+& $py -m backend.app.bootstrap
+& $py -m uvicorn backend.app.main:create_app --factory --host 127.0.0.1 --port 8000
+```
+
+- 预置 T01 为 C01 的 W01 教师，T02 为另一班教师，U01–U03 为学生。文件仅存 Argon2id 哈希，保持私有。初始化不覆盖已有凭据或成员，不创建作答。学生和 T02 在初始库查不到 W01。
+- [本地接口说明](http://127.0.0.1:8000/docs)只提供接口规格。登录使用同一个支持 Cookie 的客户端，先 GET `/api/session`，匿名时以 401 返回预登录 Cookie 和 `csrf_token`。POST 同一路径并提交 JSON 字段 `user_id`、`password`。所有写请求携带与配置完全一致的 `Origin` 及 `X-CSRF-Token`，登录后使用返回的新令牌。
+- 登录后 GET `/api/works` 查看作业清单，GET `/api/works/W01` 查看一份作业的基本信息。无权查看的对象返回 404。DELETE `/api/session` 注销该账号的全部会话，返回 204。切换账号先退出。默认一小时有效，线上只允许 HTTPS，本机回环地址可用 HTTP。
+- 用 `docker compose stop db` 停止本地数据库并保留数据卷。不要用开发库练习回退迁移。
+
+### 自动化验证
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest backend/tests -q
+```
+
+完整套件单独创建临时 PostgreSQL 16 容器，端口随机且仅绑定回环地址。先核对库名，再验证迁移、复合外键、停用、撤权、跨班同号、退出和凭据边界。测试结束自动清理。显式选择 `-m "not postgres"` 只验证不依赖数据库的部分。
 
 ## 体验四页原型
 

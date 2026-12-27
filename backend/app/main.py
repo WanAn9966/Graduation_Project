@@ -1,0 +1,60 @@
+"""ASGI factory. The existing command-line grader stays independent of the API."""
+
+import json
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from sqlalchemy import Engine
+from sqlalchemy.exc import OperationalError
+
+from .api import session, works
+from .db.base import configured_engine
+
+
+def build_app(engine: Engine, auth: session.Auth) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(_app):
+        try:
+            yield
+        finally:
+            engine.dispose()
+
+    app = FastAPI(title="知序 · 学情分析", lifespan=lifespan)
+    app.state.engine = engine
+    app.state.auth = auth
+    app.include_router(session.router, prefix="/api")
+    app.include_router(works.router, prefix="/api")
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_input(request: Request, exc: RequestValidationError):
+        # FastAPI's normal error object can contain the supplied credential.
+        if request.scope.get("endpoint") is session.login:
+            return JSONResponse({"detail": "登录参数无效，请检查账号和密码格式"}, status_code=422)
+        return await request_validation_exception_handler(request, exc)
+
+    @app.exception_handler(OperationalError)
+    async def database_unavailable(request: Request, exc: OperationalError):
+        return JSONResponse({"detail": "数据库暂不可用，请稍后重试"}, status_code=503)
+
+    @app.middleware("http")
+    async def prevent_private_caching(request: Request, call_next):
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    return app
+
+
+def create_app() -> FastAPI:
+    path = Path(os.environ["ZHIXU_ACCOUNTS_FILE"])
+    auth = session.Auth(
+        origin=os.environ["ZHIXU_ORIGIN"],
+        secret=os.environ["ZHIXU_SESSION_SECRET"],
+        accounts=json.loads(path.read_text(encoding="utf-8-sig")),
+    )
+    return build_app(configured_engine(), auth)

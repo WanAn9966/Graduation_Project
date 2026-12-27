@@ -1,0 +1,20 @@
+name: zhixu
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: zhixu_local
+      POSTGRES_PASSWORD: ${ZHIXU_PG_ADMIN_PASSWORD:?Set a private PostgreSQL administrator password}
+      ZHIXU_DB_PASSWORD: ${ZHIXU_DB_PASSWORD:?Set a separate application password}
+    ports:
+      - "127.0.0.1:${ZHIXU_DB_PORT:-55432}:5432"
+    volumes:
+      - zhixu_pg:/var/lib/postgresql/data
+      - ./backend/db-init.sql:/docker-entrypoint-initdb.d/01-role.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "zhixu", "-d", "zhixu_local"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+volumes:
+  zhixu_pg:
