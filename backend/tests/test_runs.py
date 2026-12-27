@@ -9,6 +9,8 @@ import pytest
 from sqlalchemy import event, text
 
 from app import worker
+from app.api.session import Actor
+from app.services.runs import StartRun, start_run
 
 pytestmark = pytest.mark.postgres
 WORKSPACE = "/api/works/W01/workspace"
@@ -37,6 +39,39 @@ def detail(user, run_id):
     response = user.get(f"/api/runs/{run_id}")
     assert response.status_code == 200
     return response.json()
+
+
+def test_queue_uses_insertion_time_across_transactions(teacher, snap, db_engine):
+    with db_engine.begin() as db:
+        db.execute(text("SELECT now()"))  # This transaction starts first but enqueues last.
+        first = submit(teacher, snap, "first")
+        actor = Actor("T01", "C01", "teacher", None, False, 1)
+        command = StartRun(snap_id=snap, request_id="last", purpose="official",
+                           strategy="rule_only", mode="off")
+        last = start_run(actor, command, db=db)
+    with worker.worker_session(db_engine) as db:
+        assert worker.claim(db) == int(first["run_id"])
+        worker.execute(db, int(first["run_id"]))
+        assert worker.claim(db) == int(last.run_id)
+    assert teacher.get(WORKSPACE).json()["latest_run"]["run_id"] == last.run_id
+
+
+def test_workspace_uses_run_id_only_to_break_creation_time_ties(teacher, snap, db_engine):
+    first = submit(teacher, snap, "one")["run_id"]
+    second = submit(teacher, snap, "two")["run_id"]
+    with db_engine.begin() as db:
+        db.execute(text("""
+            UPDATE analysis_run SET created_at = (SELECT created_at FROM analysis_run WHERE run_id=:first)
+            WHERE run_id=:second
+        """), {"first": int(first), "second": int(second)})
+    assert teacher.get(WORKSPACE).json()["latest_run"]["run_id"] == second
+    with db_engine.begin() as db:
+        db.execute(text("""
+            UPDATE analysis_run SET created_at = created_at - interval '1 second' WHERE run_id = :rid
+        """), {"rid": int(second)})
+    assert teacher.get(WORKSPACE).json()["latest_run"]["run_id"] == first
+    with worker.worker_session(db_engine) as db:
+        assert worker.claim(db) == int(second)
 
 
 def test_queue_replay_projection_and_frozen_results(teacher, snap, db_engine):

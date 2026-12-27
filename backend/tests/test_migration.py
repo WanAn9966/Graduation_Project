@@ -309,25 +309,28 @@ def test_run_state_requires_consistent_times_progress_and_error(db):
     run = db.scalar(text(RUN), dict(snap=snap, request="first"))
     change = "UPDATE analysis_run SET {} WHERE run_id = :run"
     for invalid in (
-        "state = 'unknown'", "step = ' '", "total = 0", "done = 1", "started_at = now()",
+        "state = 'unknown'", "step = ' '", "total = 0", "done = 1", "started_at = clock_timestamp()",
         "progress_log = 'null'", "params = 'null'", "plan = 'null'", "versions = 'null'",
         "state = 'running'", "state = 'running', started_at = created_at - interval '1 second'",
     ):
         rejected(db, CheckViolation, change.format(invalid), run=run)
-    db.execute(text(change.format("state = 'running', started_at = now(), done = 1")), dict(run=run))
+    db.execute(text(change.format("state = 'running', started_at = clock_timestamp(), done = 1")),
+               dict(run=run))
     for invalid in (
-        "done = -1", "done = 3", "ended_at = now()", "error = '{}'",
-        "state = 'failed', ended_at = now()", "state = 'failed', error = '{}'",
-        "state = 'failed', ended_at = now(), error = 'null'",
-        "state = 'succeeded', done = 2", "state = 'succeeded', ended_at = now()",
-        "state = 'succeeded', ended_at = now(), done = 2, error = '{}'",
+        "done = -1", "done = 3", "ended_at = clock_timestamp()", "error = '{}'",
+        "state = 'failed', ended_at = clock_timestamp()", "state = 'failed', error = '{}'",
+        "state = 'failed', ended_at = clock_timestamp(), error = 'null'",
+        "state = 'succeeded', done = 2", "state = 'succeeded', ended_at = clock_timestamp()",
+        "state = 'succeeded', ended_at = clock_timestamp(), done = 2, error = '{}'",
         "state = 'succeeded', ended_at = started_at - interval '1 second', done = 2",
     ):
         rejected(db, CheckViolation, change.format(invalid), run=run)
     with db.begin_nested() as attempt:
-        db.execute(text(change.format("state = 'failed', ended_at = now(), error = '{}'")), dict(run=run))
+        db.execute(text(change.format("state = 'failed', ended_at = clock_timestamp(), error = '{}'")),
+                   dict(run=run))
         attempt.rollback()
-    db.execute(text(change.format("state = 'succeeded', ended_at = now(), done = 2")), dict(run=run))
+    db.execute(text(change.format("state = 'succeeded', ended_at = clock_timestamp(), done = 2")),
+               dict(run=run))
 
 
 def test_mark_requires_run_and_answer_in_same_snapshot(db):

@@ -150,7 +150,7 @@ def latest_run(db: Connection, work_id: str, snap_id: int) -> RunSummary | None:
     row = db.execute(text("""
         SELECT run_id, snap_id, state, step, done, total, error, created_at, started_at, ended_at
         FROM analysis_run WHERE work_id=:work AND snap_id=:snap AND purpose='official'
-        ORDER BY run_id DESC LIMIT 1
+        ORDER BY created_at DESC, run_id DESC LIMIT 1
     """), dict(work=work_id, snap=snap_id)).one_or_none()
     return _summary(row) if row is not None else None
 
