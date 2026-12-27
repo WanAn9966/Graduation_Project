@@ -122,8 +122,9 @@ onMounted(()=>{
    <Transition name="shift">
     <div :key="student">
      <div class="row pupil"><span class="avatar" :class="'h'+(target.n%5)">{{target.name[0]}}</span><h2>{{target.name}}</h2><small>{{student}}</small></div>
-     <div class="barline"><span>个人</span><span><i :style="{transform:'scaleX('+target.total/full+')'}"></i></span><b>{{target.total.toFixed(2)}}</b></div>
-     <div class="barline avg"><span>班级</span><span><i :style="{transform:'scaleX('+mean/full+')'}"></i></span><b>{{mean.toFixed(2)}}</b></div>
+     <small>整份作业 · 满分 {{full}} 分</small>
+     <div class="barline"><span>个人总分</span><span><i :style="{transform:'scaleX('+target.total/full+')'}"></i></span><b>{{target.total.toFixed(2)}}</b></div>
+     <div class="barline avg"><span>班级均分</span><span><i :style="{transform:'scaleX('+mean/full+')'}"></i></span><b>{{mean.toFixed(2)}}</b></div>
      <h3>逐题作答</h3>
      <button class="tiny" v-for="r in target.rows" :key="r.id" @click="$emit('review',r.id,'all')" :aria-label="'查看 '+student+' '+r.q+' 复核'">
       <b>{{r.q}}</b><span>{{concepts[r.k]}}</span><span>{{r.blank?'未答':r.score+' / '+r.max}}</span>

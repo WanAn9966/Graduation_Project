@@ -1,7 +1,31 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import expected from '../docs/superpowers/specs/examples/descriptive-statistics/expected.json' with { type: 'json' }
-import { demo, summary, edit, release, correct, approve, bulk, confirmOne } from './model.js'
+import { demo, summary, edit, release, correct, approve, bulk, confirmOne, original, decimalKey } from './model.js'
+
+test('规范小数保留有效末位，正负零相等',()=>{
+  assert.equal(decimalKey('-000.00'),decimalKey('+0'))
+  assert.equal(decimalKey('-003.200'),'-3.2')
+  const tiny='0.'+'0'.repeat(40000)+'1'
+  assert.equal(decimalKey(tiny+'00'),tiny)
+})
+
+test('模拟初判与补练按十进制原文比较，不把近似数判对',()=>{
+  const grade=raw_value=>original({student_code:'S03'},{point_id:'Q1',status:'answered',raw_value})
+  for(const value of ['5','5.00','+005.00']){
+    const r=grade(value)
+    assert.equal(r.score,2)
+    assert.equal(r.value,value)
+  }
+  for(const value of ['5.0000000000000001','4.9999999999999999','-5','0']){
+    assert.equal(grade(value).score,0)
+  }
+})
+test('模拟初判拒绝非普通十进制和非字符串作答',()=>{
+  for(const raw_value of ['5e0','0x5',' 5 ','5\n','',null,5]){
+    assert.throws(()=>original({student_code:'S03'},{point_id:'Q1',status:'answered',raw_value}))
+  }
+})
 
 test('已答分母、覆盖与未答分值与 v0.2 手算一致', () => {
   const {rows} = demo()

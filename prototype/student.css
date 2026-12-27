@@ -91,7 +91,8 @@
 .lesson .student-feedback{padding-top:48px}
 .student-view:not(.lesson) .knowledge-card{grid-row:1/3;justify-content:center;--muted:#dce7ff}
 .rate{border-bottom:1px solid #ffffff48;padding-bottom:26px;margin-bottom:34px}
-.rate strong{display:block;font-size:clamp(46px,5vw,80px);line-height:1.25;letter-spacing:-.04em;margin-top:12px}
+.rate strong{display:block;font-size:clamp(36px,4vw,64px);line-height:1.25;letter-spacing:-.04em;margin:8px 0 12px}
+.rate p{font-size:15px;line-height:1.65;text-wrap:balance}
 .rate span{color:var(--muted)}
 .rate~:deep(.bars .knowledge),.rate~:deep(.bars .knowledge b){color:white}
 .rate~:deep(.bars .bar:not(.striped)){background:#ffffff36}

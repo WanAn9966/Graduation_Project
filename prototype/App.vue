@@ -42,7 +42,8 @@ const stepLabel=computed(()=>state.value.locked?'新建更正稿':pending.value.
 const previewStudent=computed(()=>page.value==='board'?boardSelection.student:(page.value==='review'||page.value==='home')&&filtered.value.length?selectedRow.value.student:student.value)
 const currentResults=computed(()=>publishedFor(state.value,student.value))
 const modal=ref(''),dialog=ref(),notification=ref(''),form=reactive({}),error=ref('')
-const head=ref()
+const head=ref(),profileTrigger=ref()
+let initialEdit
 let toastTimer
 function toast(msg){
  clearTimeout(toastTimer)
@@ -52,8 +53,11 @@ function toast(msg){
 function route(){
  const key=location.hash.slice(1)
  const next=nav.find(n=>n.key===key)??nav[0]
+ if(modal.value&&!dismiss()){
+  history.replaceState(null,'','#'+page.value)
+  return
+ }
  if(next.key==='student'&&page.value!=='student')lastTeacher.value=page.value
- if(modal.value)close()
  if(next.key==='student')notification.value=''
  page.value=next.key
  menu.value=false
@@ -66,7 +70,12 @@ function navigate(key){
  nextTick(()=>head.value?.focus({preventScroll:true}))
 }
 function outside(e){if(!e.target.closest('.profile'))menu.value=false}
-function escape(e){if(e.key==='Escape')menu.value=false}
+function escape(e){
+ if(e.key==='Escape'&&menu.value){
+  menu.value=false
+  profileTrigger.value.focus()
+ }
+}
 onMounted(()=>{route();window.addEventListener('hashchange',route);document.addEventListener('click',outside);document.addEventListener('keydown',escape)})
 onBeforeUnmount(()=>{clearTimeout(toastTimer);window.removeEventListener('hashchange',route);document.removeEventListener('click',outside);document.removeEventListener('keydown',escape)})
 function setFilters(part){
@@ -101,6 +110,7 @@ function goto(key){
  navigate(key)
 }
 function open(name){
+ if(menu.value)profileTrigger.value.focus()
  modal.value=name;menu.value=false;error.value=''
  nextTick(()=>{
   if(!dialog.value.open)dialog.value.showModal()
@@ -109,10 +119,17 @@ function open(name){
  })
 }
 function close(){modal.value='';dialog.value.close();document.body.style.overflow=''}
+function dismiss(){
+ if(modal.value==='edit'&&Object.keys(initialEdit).some(k=>initialEdit[k]!==form[k])
+    &&!window.confirm('本次修改尚未保存。确定放弃修改并关闭吗？'))return false
+ close()
+ return true
+}
 function changeScore(){
  const r=selectedRow.value
  const draft=buffers.value[r.id]
- Object.assign(form,{score:draft?draft.score:r.score,advice:draft?draft.advice:r.advice,cause:r.cause,publicBasis:r.publicBasis,reason:''})
+ initialEdit={score:draft?draft.score:r.score,advice:draft?draft.advice:r.advice,cause:r.cause,publicBasis:r.publicBasis,reason:''}
+ Object.assign(form,initialEdit)
  open('edit')
 }
 const change=computed(()=>Number(form.score)-selectedRow.value.score)
@@ -197,7 +214,7 @@ function scoreChange(scope){
   },0)
   return original===total?String(total):original+' → '+total
 }
-const dialogs={edit:['修改复核结果','保存修订'],bulk:['批量确认普通项','确认所选项'],approve:['确认整稿','确认整稿'],publish:['发布学习反馈','确认发布'],correct:['新建更正稿','创建更正稿'],reset:['恢复演示数据','恢复演示'],fresh:['从首次复核开始','重新开始'],help:['原型体验指南',''],trace:['分析轨迹',''],history:['修订记录','']}
+const dialogs={edit:['修改复核结果','保存修订'],bulk:['批量确认全班普通项','确认全班普通项'],approve:['确认整稿','确认整稿'],publish:['发布学习反馈','确认发布'],correct:['新建更正稿','创建更正稿'],reset:['恢复演示数据','恢复演示'],fresh:['从首次复核开始','重新开始'],help:['原型体验指南',''],trace:['分析轨迹',''],history:['修订记录','']}
 const dialogInfo=computed(()=>modal.value?dialogs[modal.value]:['',''])
 const traceSteps=computed(()=>{
  const initial=state.value.rows.map(r=>({...r,score:r.original}))
@@ -231,7 +248,7 @@ const traceSteps=computed(()=>{
   <button v-if="page!=='student'" class="toolbtn" @click="open('trace')" title="分析轨迹" aria-label="分析轨迹"><Workflow/></button>
   <button v-if="page==='student'" class="teacher-switch" @click="navigate(lastTeacher)"><ArrowLeftRight/>教师视角</button>
   <div class="profile">
-   <button class="me" aria-label="身份与演示设置" :aria-expanded="menu" @click="menu=!menu">
+   <button ref="profileTrigger" class="me" aria-label="身份与演示设置" :aria-expanded="menu" @click="menu=!menu">
     <span>{{page==='student'?student:'林'}}</span><b>{{page==='student'?people.find(p=>p.student===student).name:'林老师'}}</b><ChevronDown/>
    </button>
    <Transition name="float">
@@ -268,9 +285,9 @@ const traceSteps=computed(()=>{
   <Student v-else :key="size+'-'+student+'-'+state.version" :student="student" :name="people.find(p=>p.student===student).name" :rows="currentResults" :version="state.version"/>
  </Transition>
 </main>
-<dialog ref="dialog" class="dialog" :class="{tall:modal==='edit'}" aria-labelledby="dialogtitle" @cancel.prevent="close" @click.self="close">
+<dialog ref="dialog" class="dialog" :class="{tall:modal==='edit'}" aria-labelledby="dialogtitle" @cancel.prevent="dismiss" @click.self="dismiss">
  <div v-if="modal" class="dialog-body">
-  <div class="spread"><h2 id="dialogtitle">{{dialogInfo[0]}}</h2><button class="ic" @click="close" aria-label="关闭"><X/></button></div>
+  <div class="spread"><h2 id="dialogtitle">{{dialogInfo[0]}}</h2><button class="ic" @click="dismiss" aria-label="关闭"><X/></button></div>
   <form v-if="modal==='edit'" id="editor" @submit.prevent="editScore" class="edit-form">
     <p class="sub">{{selectedRow.student}}　{{label(selectedRow.q)}}　{{concepts[selectedRow.k]}}　原判 {{selectedRow.original}} / {{selectedRow.max}} 分</p>
     <div class="fields">
@@ -299,7 +316,7 @@ const traceSteps=computed(()=>{
       <b>{{change?'变更预览':'分数不变'}}</b>
       <span>个人 {{oldPerson.total}} → {{oldPerson.total+change}}</span>
       <span>班级 {{stat.total}} → {{stat.total+change}}</span>
-      <span>{{selectedRow.k}} {{oldK.answeredMax?percent((oldK.total+change)/oldK.answeredMax*100):'证据不足'}}</span>
+      <span>{{concepts[selectedRow.k]}} · 全班已答得分率 {{percent(oldK.rate)}}<template v-if="change&&oldK.answeredMax"> → {{percent((oldK.total+change)/oldK.answeredMax*100)}}</template></span>
     </div>
     <p v-if="state.approved" class="sub">保存后将撤销整稿确认，需重新复核本项。</p>
     <p class="warning" v-if="error" role="alert">{{error}}</p>
@@ -332,7 +349,7 @@ const traceSteps=computed(()=>{
   </div>
   <div v-else class="prose">
     <template v-if="modal==='bulk'">
-     <p>批量确认 {{normalRows.length}} 项，包括 {{normalRows.filter(r=>!r.blank).length}} 项满分和 {{normalRows.filter(r=>r.blank).length}} 项未答。失分项和教师修订项须逐条确认。</p>
+     <p>本次确认全班 {{normalRows.length}} 项，不受当前筛选影响。包括 {{normalRows.filter(r=>!r.blank).length}} 项满分和 {{normalRows.filter(r=>r.blank).length}} 项未答。失分项和教师修订项须逐条确认。</p>
      <p class="hint batch-list">{{normalRows.map(r=>r.id).join('　')}}</p>
     </template>
     <template v-else-if="modal==='approve'||modal==='publish'">
@@ -351,7 +368,7 @@ const traceSteps=computed(()=>{
     <p v-else-if="modal==='fresh'">清空当前 {{size}} 人班的演示修改，开始一份未发布的作业。{{stat.points}} 个评分点将全部回到待确认状态。</p>
   </div>
   <div class="dialog-actions" v-if="dialogInfo[1]">
-    <button class="btn outline" @click="close">取消</button>
+    <button class="btn outline" @click="dismiss">取消</button>
     <button class="btn primary" v-if="modal==='edit'" form="editor" type="submit">保存修订</button>
     <button class="btn primary" v-else @click="confirmDialog">{{dialogInfo[1]}}</button>
   </div>

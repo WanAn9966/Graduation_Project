@@ -17,12 +17,26 @@ const advice={
   Q3b:'四个数已经按大小排列，取中间两个数 3 和 8，再求它们的平均数。'
 }
 
+// 与 numeric-v1 一样，只规范比较用的副本，保留原答中的小数位。
+export function decimalKey(raw){
+  if(typeof raw!=='string'||!/^[-+]?[0-9]+(?:\.[0-9]+)?$/.test(raw))return null
+  const [whole,fraction='']=raw.replace(/^[+-]/,'').split('.')
+  const integer=whole.replace(/^0+(?=[0-9])/,'')
+  let end=fraction.length
+  while(end&&fraction[end-1]==='0')end--
+  const digits=fraction.slice(0,end)
+  const negative=raw.startsWith('-')&&(integer!=='0'||digits.length>0)
+  return (negative?'-':'')+integer+(digits?'.'+digits:'')
+}
+
 export function original(s,a){
   const p=manifest.points.find(p=>p.point_id===a.point_id)
   const q=a.point_id, student=s.student_code, max=Number(p.max_score)
   const blank=a.status==='blank'
-  if(!blank&&(a.raw_value==null||!String(a.raw_value).trim()||!Number.isFinite(Number(a.raw_value)))) throw Error('作答缺失')
-  const right=!blank && Number(a.raw_value)===Number(p.standard)
+  const value=decimalKey(a.raw_value),standard=decimalKey(p.standard)
+  if(standard===null)throw Error('参考答案应为普通十进制字符串')
+  if(!blank&&value===null)throw Error('作答应为普通十进制字符串')
+  const right=!blank&&value===standard
   const score=right?max:0
   const cause=right||blank||!a.process?'':q==='Q1'?'计算结果不符':q==='Q2'?'混用均值与中位数':''
   const publicBasis=blank?'本题未作答，作业计 0 分，不计入已答得分率。':

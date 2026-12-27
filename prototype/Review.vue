@@ -1,7 +1,7 @@
 <script setup>
 import {computed} from 'vue'
 import {CircleCheck,PenLine,CornerDownLeft,ArrowRight,ListChecks,Undo2} from 'lucide-vue-next'
-const props=defineProps({state:Object,row:Object,pending:Array,normalCount:Number,draft:Object,edition:String,stepLabel:String})
+const props=defineProps({state:Object,row:Object,hasNext:Boolean,normalCount:Number,draft:Object,edition:String,stepLabel:String})
 const emit=defineEmits(['edit','accept','next','bulk','buffer','discard'])
 const score=computed(()=>props.draft?props.draft.score:props.row.score)
 const note=computed(()=>props.draft?props.draft.advice:props.row.advice)
@@ -48,14 +48,14 @@ const finding=computed(()=>{
   <textarea :value="note" @input="stage({advice:$event.target.value})" :readonly="state.locked" rows="3" aria-label="给学生的评语"></textarea>
  </label>
  <div class="action">
-  <button v-if="normalCount" class="plain bulk-mobile" @click="emit('bulk')"><ListChecks/>批量确认 {{normalCount}} 项</button>
+  <button v-if="normalCount" class="plain bulk-mobile" @click="emit('bulk')"><ListChecks/>批量确认全班 {{normalCount}} 项</button>
   <template v-if="draft">
    <div class="between draft-tip"><small>尚未保存，请核对依据</small><button class="link" @click="emit('discard')"><Undo2/>撤销</button></div>
    <button class="solid primary" @click="emit('edit')">核对并保存修订<ArrowRight/></button>
   </template>
   <template v-else>
    <small>{{state.locked?'已发布版本只读':'发布后学生可见评分依据和评语'}}</small>
-   <button class="solid primary" v-if="!row.ok" @click="emit('accept')">{{pending.length>1?'确认并查看下一项':'确认此项'}}<CornerDownLeft/></button>
+   <button class="solid primary" v-if="!row.ok" @click="emit('accept')">{{hasNext?'确认并查看下一项':'确认此项'}}<CornerDownLeft/></button>
    <button class="solid primary" v-else @click="emit('next')">{{stepLabel}}<ArrowRight/></button>
   </template>
  </div>

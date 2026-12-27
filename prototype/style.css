@@ -355,6 +355,7 @@ main:focus,.decision:focus{outline:0}
  .origin{margin-bottom:5px}
  .paper-end{padding-top:21px;font-size:13px}
  .bottom-center{padding:6px 5vw}
+ .paper-review.pending{display:none}
  .notes{padding:18px 5vw 24px;overflow:visible;border:0}
  .field{margin-top:17px}
  .reason{margin:18px 0;padding:16px 0}

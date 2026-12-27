@@ -1,7 +1,7 @@
 <script setup>
 import {ref,computed,nextTick} from 'vue'
 import {ArrowDown,BookOpen,ChevronDown,ChevronLeft,ChevronRight,Clock,GripVertical,RotateCcw} from 'lucide-vue-next'
-import {summary,exercises,label,percent} from './model.js'
+import {summary,exercises,label,percent,decimalKey} from './model.js'
 import StatsBars from './StatsBars.vue'
 
 const props=defineProps({student:String,name:String,rows:Array,version:Number})
@@ -31,7 +31,14 @@ function showQuestion(k){
  choose(firstQuestion(props.rows.filter(r=>r.k===k)).q)
  nextTick(()=>reveal(study.value))
 }
-function tryAnswer(){solved.value=Number(answer.value)===Number(active.value.standard)}
+function tryAnswer(){
+ const value=decimalKey(answer.value)
+ if(value===null){
+  solved.value='请输入整数或小数，例如 3 或 3.5。'
+  return
+ }
+ solved.value=value===decimalKey(active.value.standard)?'回答正确。':'再想想，参考答案是 '+active.value.standard+'。'
+}
 </script>
 
 <template>
@@ -115,17 +122,19 @@ function tryAnswer(){solved.value=Number(answer.value)===Number(active.value.sta
   <form v-if="retry" class="practice" @submit.prevent="tryAnswer">
    <label for="practice-answer">再试一次 <small>不影响作业得分</small></label>
    <div class="row">
-    <input id="practice-answer" type="number" step="any" v-model="answer" @input="solved=null" placeholder="输入数值" required>
+    <input id="practice-answer" type="text" inputmode="decimal" v-model="answer" @input="solved=null" placeholder="输入数值" required>
     <button class="solid">核对答案</button>
    </div>
    <Transition name="swap">
-    <p role="status" v-if="solved!==null">{{solved?'回答正确。':'再想想，参考答案是 '+active.standard+'。'}}</p>
+    <p role="status" v-if="solved!==null">{{solved}}</p>
    </Transition>
   </form>
  </section>
  <aside class="knowledge-card">
   <div v-if="!experiment" class="rate">
-   <span>已答得分率</span><strong>{{percent(result.rate)}}</strong>
+   <span>作业总分</span>
+   <strong>{{result.total}} / {{result.max}} 分</strong>
+   <p>未答 {{result.points-result.answered}} 项　·　已答得分率 {{percent(result.rate)}}<template v-if="result.answeredMax">（{{result.total}} / {{result.answeredMax}}）</template></p>
   </div>
   <h2>知识点表现</h2>
   <StatsBars :rows="rows" @open="showQuestion"/>

@@ -39,6 +39,7 @@ function key(e){
  if(e.key==='Enter'&&e.repeat){e.preventDefault();return}
  if(e.key==='Escape')mobileList.value=false
  if(ledger.value||!current.value)return
+ if(e.target!==document.body&&e.target.tagName!=='MAIN'&&!e.target.closest('.person'))return
  if(e.key==='ArrowDown'||e.key==='ArrowUp'){
   e.preventDefault()
   if(mobileList.value){
@@ -104,7 +105,7 @@ onBeforeUnmount(()=>{
    </button>
    <p class="quiet" v-if="!list.length">当前列表为空</p>
   </div>
-  <button class="bulk-btn" v-if="normalCount" @click="emit('bulk')"><ListChecks/>批量确认 {{normalCount}} 项</button>
+  <button class="bulk-btn" v-if="normalCount" @click="emit('bulk')"><ListChecks/>批量确认全班 {{normalCount}} 项</button>
   <div class="keynote"><kbd><ArrowUp/></kbd><kbd><ArrowDown/></kbd> 切换作答</div>
  </aside>
  <section v-if="!reviewing&&ledger" class="center ledger-center" :inert="mobileList">
@@ -146,7 +147,7 @@ onBeforeUnmount(()=>{
    <button @click="emit('open','trace')"><Workflow/>分析轨迹</button>
    <span class="paper-foot">模拟原答 · 文字排版</span>
    <button v-if="reviewing" @click="emit('open','history')"><History/>修订记录</button>
-   <button v-else class="paper-review" @click="emit('reviewCurrent')">{{state.locked?'查看评分':current.ok?'查看复核结果':'复核此项'}}<ArrowRight/></button>
+   <button v-else class="paper-review" :class="{pending:!current.ok}" @click="emit('reviewCurrent')">{{state.locked?'查看评分':current.ok?'查看复核结果':'复核此项'}}<ArrowRight/></button>
   </div>
  </section>
   <section v-else class="finished" :inert="mobileList">
@@ -182,12 +183,12 @@ onBeforeUnmount(()=>{
    <StatsBars :rows="state.rows" @open="emit('board',$event)"/>
   </section>
   <div class="action">
-   <button v-if="normalCount" class="plain" @click="emit('bulk')"><ListChecks/>批量确认 {{normalCount}} 项</button>
+   <button v-if="normalCount" class="plain" @click="emit('bulk')"><ListChecks/>批量确认全班 {{normalCount}} 项</button>
    <button class="solid primary" @click="current&&!current.ok?emit('reviewCurrent'):emit('next')">{{stepLabel}} <ArrowRight/></button>
   </div>
  </aside>
  <aside v-else-if="current" class="notes decision" :inert="mobileList" ref="decision" tabindex="-1" aria-label="评分与反馈">
-  <Review :key="current.id" :state="state" :row="current" :pending="pending" :normal-count="normalCount"
+  <Review :key="current.id" :state="state" :row="current" :has-next="list.some(r=>!r.ok&&r.id!==current.id)" :normal-count="normalCount"
     :draft="buffers[current.id]" :edition="edition" :step-label="stepLabel"
     @edit="emit('edit')" @accept="emit('accept')" @next="emit('next')" @bulk="emit('bulk')"
     @buffer="emit('buffer',$event)" @discard="emit('discard')"/>
