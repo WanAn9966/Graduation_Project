@@ -17,7 +17,10 @@ _SCOPE_FIELDS = {*Scope.model_fields, "scope", "student_code", "student_id", "us
 _GRADE_FIELDS = {"score", "max_score", "new_score", "grade"}
 # Fold full-width ASCII only. NFKC would also turn superscript ³ into a divisor of 3.
 _FULLWIDTH = {code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)}
-_NUMBER = re.compile(r"[+−-]?(?:\d+(?:,\d{3}(?!\d))*(?:\.\d+)?|\.\d+)(?:[eE][+−-]?\d+)?[%‰]?")
+_NUMBER = re.compile(
+    r"[+−-]?(?:\d+(?:,\d{3}(?!\d))*(?:\.\d+)?|\.\d+)"
+    r"(?:[eE^][+−-]?\d+|[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+|[/⁄]\d+)?[%‰‱]?"
+)
 
 
 def check_action(ctx: PointContext, payload: dict, allowed_actions: tuple[str, ...]) -> str:
@@ -74,12 +77,16 @@ def _phrase(text: str) -> str:
 
 
 def _matches(ctx: PointContext, evidence: Evidence) -> tuple[MethodSpec, ...]:
-    # Width folding preserves source offsets. Removing spaces before this check would not.
-    for number in _NUMBER.finditer(ctx.answer.process.translate(_FULLWIDTH)):
-        if (number.start() < evidence.start < number.end()
-                or number.start() < evidence.end < number.end()):
-            return ()
+    # Check boundaries in the same normalized text as the method table. Keep raw evidence offsets.
+    process = ctx.answer.process
+    before = _phrase(process[:evidence.start])
     phrase = _phrase(evidence.quote)
+    after = _phrase(process[evidence.end:])
+    start = len(before)
+    end = start + len(phrase)
+    for number in _NUMBER.finditer(before + phrase + after):
+        if number.start() < start < number.end() or number.start() < end < number.end():
+            return ()
     return tuple(m for m in ctx.policy.methods if any(
         ref == m.ref and _phrase(description) == phrase for ref, description in ctx.point.methods
     ))
