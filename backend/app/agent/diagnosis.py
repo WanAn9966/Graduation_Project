@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import dataclass
+from decimal import Decimal
 from hashlib import sha256
 from time import perf_counter_ns
 
@@ -10,7 +11,7 @@ from pydantic import ValidationError
 from ..domain.imports import Key, ValidBatch
 from ..domain.report import ScoreFault
 from ..domain.scoring import InitialMark
-from .contracts import Candidate, Policy, ToolDenied, bind_point, load_policy
+from .contracts import Candidate, ModelCandidate, Policy, ToolDenied, bind_point, load_policy
 from .rules import check_rule_candidate, diagnose_rule
 
 
@@ -19,12 +20,13 @@ def _digest(data: dict) -> str:
     return "sha256:" + sha256(encoded.encode("utf-8")).hexdigest()
 
 
-def freeze_policy(plan: dict, versions: dict) -> None:
+def freeze_policy(plan: dict, versions: dict) -> Policy:
     """Pin the actual package at submission. Workers and historical reads never reload it."""
     policy = load_policy()
     data = policy.model_dump(mode="json")
     plan.update(policy=data, policy_digest=_digest(data), method_limit=0)
     versions.update(diagnosis=policy.version, evidence="point-v1")
+    return policy
 
 
 def frozen_policy(job) -> Policy | None:
@@ -46,8 +48,17 @@ def frozen_policy(job) -> Policy | None:
 @dataclass(frozen=True, slots=True)
 class Diagnosis:
     outcome: str
-    candidate: Candidate | None
+    candidate: Candidate | ModelCandidate | None
     trace: dict
+    score: Decimal
+
+    @property
+    def stop(self) -> str:
+        return self.trace["stop"]
+
+    @property
+    def comparisons(self) -> int:
+        return self.trace["method_checks"]
 
 
 def _context(job, batch, mark, policy):
@@ -119,7 +130,7 @@ def diagnose(job, batch: ValidBatch, marks: list[InitialMark]) -> dict[Key, Diag
                      model_calls=0, method_checks=0)
         if not legacy:
             trace["events"] = _events(stop, candidate, (perf_counter_ns() - started) // 1000)
-        decisions[mark.key] = Diagnosis(_outcome(stop), candidate, trace)
+        decisions[mark.key] = Diagnosis(_outcome(stop), candidate, trace, mark.score)
     return decisions
 
 

@@ -1,0 +1,171 @@
+"""Bounded evidence selection: rule first, then at most one observation and one review."""
+
+import re
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from pydantic import ValidationError
+
+from ..domain.imports import Key, ValidBatch
+from .contracts import (
+    CheckedCompare, Defer, PlanView, PointContext, Policy, ReviewView, ToolDenied, Withdraw, locate,
+)
+from .diagnosis import Diagnosis
+from .gateway import ReplayGateway, parse_review, review_actions
+from .rules import check_rule_candidate, diagnose_rule
+from .tools import compare_method, model_actions, parse_action
+from .trace import Trace
+from .verify import hypothesis_matches, verify_candidate
+
+
+@dataclass(frozen=True, slots=True)
+class RunPlan:
+    order: tuple[Key, ...]
+    eligible: tuple[Key, ...] = ()
+    request_limit: int = 60
+    point_limit: int = 2
+    method_limit: int = 1
+    request_seconds: int = 12
+    point_seconds: int = 25
+    run_seconds: int = 180
+
+
+def plan_run(batch: ValidBatch, policy: Policy) -> RunPlan:
+    if batch.rule_version != policy.rule_version:
+        raise ToolDenied("policy_unavailable")
+    # Snapshot order survives shuffled submission packets and is shared across strategies.
+    methods = {m.ref for m in policy.methods}
+    eligible = tuple(key for key, answer in batch.answers.items()
+                     if answer.status == "answered" and answer.process is not None
+                     and answer.value_num != batch.points[key[1]].standard
+                     and any(ref in methods for ref, _ in batch.points[key[1]].methods))
+    return RunPlan(tuple(batch.answers), eligible)
+
+
+class Budget:
+    """One clock and one request counter shared by the whole serial run."""
+
+    def __init__(self, plan: RunPlan = RunPlan(()), *, used: int = 0,
+                 clock: Callable[[], float] = time.monotonic,
+                 authorized: Callable[[], bool] = lambda: True):
+        self.plan = plan
+        self.used = used
+        self.clock = clock
+        self.authorized = authorized
+        self.deadline = clock() + plan.run_seconds
+
+    def remaining(self, point_deadline: float) -> float:
+        if self.authorized() is not True:
+            raise ToolDenied("not_authorized")
+        left = min(self.deadline, point_deadline) - self.clock()
+        if left <= 0:
+            raise ToolDenied("budget_exhausted")
+        return left
+
+    def reserve(self, point_deadline, prior, gateway):
+        remaining = self.remaining(point_deadline)
+        if self.used >= self.plan.request_limit or self.used - prior >= self.plan.point_limit:
+            raise ToolDenied("budget_exhausted")
+        if not gateway.available:
+            raise ToolDenied("replay_unavailable")
+        self.used += 1
+        return min(remaining, self.plan.request_seconds)
+
+
+# Replay is limited to approved demo inputs. This extra check never removes context
+# around a quote: if the whole passage cannot be sent, neither round may see it.
+_PRIVATE = re.compile(r"姓名|学号|身份证|手机号|电话号码|邮箱|我是|我叫|studentid|[sb]\d{2,}|@|\d{11}", re.I)
+
+
+def _restricted(text: str) -> bool:
+    return len(text) > 2000 or bool(_PRIVATE.search("".join(text.split())))
+
+
+def _request(ctx, gateway, budget, deadline, prior, events, view):
+    first = isinstance(view, PlanView)
+    stage = "plan" if first else "review"
+    timeout = budget.reserve(deadline, prior, gateway)
+    started = budget.clock()
+    try:
+        call = gateway.plan if first else gateway.review
+        raw = call(view, timeout=timeout)
+        budget.remaining(deadline)
+        if budget.clock() - started >= timeout:
+            raise TimeoutError
+        decision = parse_action(ctx, raw) if first else parse_review(ctx, raw)
+    except TimeoutError:
+        events.record("model", stage, "timeout")
+        raise ToolDenied("timeout") from None
+    except ToolDenied as exc:
+        events.record("model", stage, exc.code)
+        raise
+    if isinstance(decision, (Defer, Withdraw)):
+        events.record("model", decision.action, decision.reason)
+    else:
+        events.record("model", decision.action, "requested" if first else "proposed")
+    return decision
+
+
+def decide(ctx: PointContext, gateway: ReplayGateway | None, budget: Budget) -> Diagnosis:
+    ctx.start_decision()
+    events = Trace(ctx, "off" if gateway is None else "replay")
+    if ctx.answer.status == "blank":
+        return events.finish("blank")
+    if ctx.score == ctx.point.max_score:
+        return events.finish("full_mark")
+    if ctx.answer.process is None:
+        return events.finish("no_process")
+    try:
+        rule = diagnose_rule(ctx)
+    except (ToolDenied, ValidationError):
+        events.record("program", "diagnose_rule", "denied")
+        return events.finish("rule_denied")
+    events.record("program", "diagnose_rule", "hit" if rule else "miss")
+    if rule is not None:
+        verified = check_rule_candidate(ctx, rule)
+        events.record("verifier", "check_rule_candidate", "accepted" if verified else "rejected")
+        return events.finish("rule_hit", rule) if verified else events.finish("candidate_rejected")
+    if gateway is None:
+        return events.finish("model_off")
+    if not any(ref == method.ref for ref, _ in ctx.point.methods for method in ctx.policy.methods):
+        return events.finish("no_methods")
+    if (ctx.allow_method is not True or _restricted(ctx.point.prompt)
+            or _restricted(ctx.answer.process) or _restricted(ctx.answer.raw_value)):
+        return events.finish("not_authorized")
+    if budget.plan.method_limit < 1:
+        return events.finish("budget_exhausted")
+
+    deadline = budget.clock() + budget.plan.point_seconds
+    prior = budget.used
+    material = dict(prompt=ctx.point.prompt, value=ctx.answer.raw_value,
+                    process=ctx.answer.process, target=ctx.point.concept_id,
+                    hypotheses=(ctx.policy.hypothesis,))
+    try:
+        view = PlanView(**material, allowed_actions=model_actions)
+        first = _request(ctx, gateway, budget, deadline, prior, events, view)
+        if isinstance(first, Defer):
+            return events.finish("model_deferred")
+        checked = CheckedCompare(request=first, evidence=locate(ctx, first.quote))
+        # A completed 60th request can still use its tool. Only new requests spend slots.
+        budget.remaining(deadline)
+        observation = compare_method(ctx, first)
+        events.record("tool", "compare_method", observation.status,
+                      hypothesis=first.hypothesis, refute_if=first.refute_if,
+                      **observation.model_dump(mode="json", exclude={"status"}))
+        if observation.status != "matched":
+            return events.finish(observation.status)
+        if not hypothesis_matches(ctx, checked, observation):
+            return events.finish("hypothesis_conflict")
+        review = ReviewView(**material, allowed_actions=review_actions, request=first,
+                            observation=observation)
+        second = _request(ctx, gateway, budget, deadline, prior, events, review)
+        if isinstance(second, Withdraw):
+            return events.finish("model_withdrew")
+        verdict = verify_candidate(ctx, checked, observation, second)
+        events.record("verifier", "verify_candidate", verdict.reason_code)
+        return events.finish(verdict.reason_code, verdict.candidate)
+    except ToolDenied as exc:
+        return events.finish(exc.code)
+    except ValidationError:
+        return events.finish("invalid_action")

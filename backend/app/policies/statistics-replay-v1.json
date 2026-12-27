@@ -1,0 +1,42 @@
+{
+  "version": "statistics-replay-v1",
+  "scripts": [
+    {
+      "prompt": "计算 2、4、9 的中位数。",
+      "target": "K2",
+      "value": "5",
+      "process": "把三个数相加再除以 3",
+      "replies": [
+        {"action": "compare_method", "quote": "把三个数相加再除以 3", "hypothesis": "uses_mean", "refute_if": "not_adopted"},
+        {"action": "propose", "quote": "把三个数相加再除以 3", "category": "mean_for_median", "method_ref": "K1", "advice_id": "sort_then_middle"}
+      ]
+    },
+    {
+      "prompt": "计算 2、4、9 的中位数。",
+      "target": "K2",
+      "value": "5",
+      "process": "我没有用“把三个数相加再除以 3”，最后猜了 5。",
+      "replies": [
+        {"action": "compare_method", "quote": "把三个数相加再除以 3", "hypothesis": "uses_mean", "refute_if": "not_adopted"},
+        {"action": "withdraw", "reason": "not_adopted"}
+      ]
+    },
+    {
+      "prompt": "计算 2、4、9 的中位数。",
+      "target": "K2",
+      "value": "5",
+      "process": "我猜答案是 5。",
+      "replies": [{"action": "defer", "reason": "uncertain"}]
+    },
+    {
+      "prompt": "计算 2、4、9 的中位数。",
+      "target": "K2",
+      "value": "5",
+      "process": "有人说把三个数相加再除以 3，我最后猜了 5。",
+      "replies": [
+        {"action": "compare_method", "quote": "把三个数相加再除以 3", "hypothesis": "uses_mean", "refute_if": "not_adopted"},
+        {"action": "propose", "quote": "把三个数相加再除以 3", "category": "mean_for_median", "method_ref": "K1", "advice_id": "sort_then_middle"}
+      ]
+    }
+  ]
+}

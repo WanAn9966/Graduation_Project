@@ -138,7 +138,7 @@ def test_reject_invalid_or_unavailable_run_without_receipt(import_ready, packet_
     snap = _import(teacher, packet_data)
     command = _command(snap)
     before = _writes(db)
-    for change in [{"purpose": "experiment"}, {"strategy": "assisted", "mode": "replay"},
+    for change in [{"purpose": "experiment"}, {"mode": "replay"}, {"strategy": "assisted"},
                    {"strategy": "assisted", "mode": "live"}, {"mode": "live"}, {"dataset": "demo"},
                    {"request_id": 1}, {"request_id": " "}, {"request_id": "r" * 129}]:
         assert _post(teacher, RUNS, {**command, **change}).status_code == 422, change
@@ -148,6 +148,24 @@ def test_reject_invalid_or_unavailable_run_without_receipt(import_ready, packet_
         assert _post(teacher, RUNS, body).status_code == 422
     assert _writes(db) == before
     assert _post(teacher, RUNS, command).status_code == 202
+
+
+def test_replay_is_demo_only_and_does_not_accept_client_scripts(import_ready, packet_data, db):
+    teacher = import_ready
+    snap = _import(teacher, packet_data)
+    body = _command(snap) | {"strategy": "assisted", "mode": "replay"}
+    assert _post(teacher, RUNS, body | {"replay": [{"action": "defer"}]}).status_code == 422
+    db.execute(text("UPDATE snapshot SET dataset='dev' WHERE work_id='W01'"))
+    assert _post(teacher, RUNS, body).status_code == 422
+    db.execute(text("UPDATE snapshot SET dataset='demo' WHERE work_id='W01'"))
+    accepted = _post(teacher, RUNS, body)
+    assert accepted.status_code == 202
+    run = teacher.get(f"{RUNS}/{accepted.json()['run_id']}").json()
+    assert run["mode"] == "replay" and run["strategy"] == "assisted"
+    assert run["plan"]["model_calls"] == 2 and run["plan"]["method_limit"] == 1
+    assert run["plan"]["request_limit"] == 60
+    assert "replies" not in str(run) and "把三个数" not in str(run)
+    assert _post(teacher, RUNS, _command(snap)).status_code == 409
 
 
 def test_both_posts_require_csrf_and_unambiguous_json(import_ready, packet_data, db):

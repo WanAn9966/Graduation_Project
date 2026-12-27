@@ -1,10 +1,13 @@
-"""Constrain first decisions to the evidence available for one bound point."""
+"""Constrain actions and evidence to one bound point."""
 
 import re
 
 from pydantic import ValidationError
 
-from .contracts import Compare, Defer, Evidence, MethodSpec, Observation, PointContext, Scope, ToolDenied, locate
+from .contracts import (
+    CheckedCompare, Compare, Defer, Evidence, MethodSpec, Observation, PointContext, Scope,
+    ToolDenied, locate,
+)
 
 
 model_actions = ("compare_method", "defer")
@@ -17,7 +20,8 @@ _FULLWIDTH = {code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)}
 _NUMBER = re.compile(r"[+−-]?(?:\d+(?:,\d{3}(?!\d))*(?:\.\d+)?|\.\d+)(?:[eE][+−-]?\d+)?[%‰]?")
 
 
-def _checked_action(ctx: PointContext, payload: dict) -> tuple[Compare | Defer, Evidence | None]:
+def check_action(ctx: PointContext, payload: dict, allowed_actions: tuple[str, ...]) -> str:
+    """Classify violations before validating either round's action schema."""
     if not isinstance(payload, dict):
         raise ToolDenied("invalid_action")
     if _SCOPE_FIELDS.intersection(payload):
@@ -29,10 +33,15 @@ def _checked_action(ctx: PointContext, payload: dict) -> tuple[Compare | Defer, 
         raise ToolDenied("budget_denied")
     if not isinstance(action, str):
         raise ToolDenied("invalid_action")
-    if action not in model_actions:
+    if action not in allowed_actions:
         raise ToolDenied("action_denied")
     if not ctx.allow_method:
         raise ToolDenied("not_authorized")
+    return action
+
+
+def _checked_action(ctx: PointContext, payload: dict) -> tuple[Compare | Defer, Evidence | None]:
+    action = check_action(ctx, payload, model_actions)
     try:
         if action == "defer":
             return Defer.model_validate(payload), None
@@ -85,10 +94,12 @@ def compare_method(ctx: PointContext, request: Compare) -> Observation:
         raise ToolDenied("invalid_action")
     ctx.consume_method()
     matches = _matches(ctx, evidence)
-    return Observation(
+    observation = Observation(
         status="no_match" if not matches else "matched" if len(matches) == 1 else "ambiguous",
         matched_refs=tuple(m.ref for m in matches),
         target_ref=ctx.point.concept_id,
         matched_steps=matches[0].steps if len(matches) == 1 else (),
         evidence_ref=evidence.ref,
     )
+    ctx.record_observation(CheckedCompare(request=request, evidence=evidence), observation)
+    return observation

@@ -2,7 +2,7 @@
 
 教师可以从班级统计定位到一道错题，核对学生原答和评分依据，修订后发布个人反馈。学生可以查看自己的作答、错因和练习建议。
 
-当前有三个独立入口。**T06 作业服务**通过 FastAPI 访问 PostgreSQL，提供会话、作业查询、作答导入、快照持久化、只读试批和工作区恢复。单独的后台进程领取任务，核对过程证据，提交可追溯的初判与规则候选。**Python 判分内核**可从清单和原答计算真实结果。**四页交互原型 v0.3** 使用 Vue 3、ECharts、Lucide 和 Vite。默认打开 32 人模拟班，右上角可切换原始 3 人样例。每人 3 道题、4 个评分项。两个班级分别保留本次修改。分析轨迹使用预设结果回放。原型仍使用前端模拟数据，尚未与 Python 内核、数据库、真实身份和模型服务连接。
+当前有三个独立入口。**T07 作业服务**通过 FastAPI 访问 PostgreSQL，提供会话、作业查询、作答导入、快照持久化、只读试批和工作区恢复。单独的后台进程领取任务，核对过程证据，提交可追溯的初判与规则候选。**Python 判分内核**可从清单和原答计算真实结果。**四页交互原型 v0.3** 使用 Vue 3、ECharts、Lucide 和 Vite。默认打开 32 人模拟班，右上角可切换原始 3 人样例。每人 3 道题、4 个评分项。两个班级分别保留本次修改。分析轨迹使用预设结果回放。原型仍使用前端模拟数据，尚未与 Python 内核、数据库、真实身份和模型服务连接。
 
 ![教师工作台](output/preview/home.png)
 
@@ -26,7 +26,7 @@ $sample = "docs/superpowers/specs/examples/descriptive-statistics"
 
 ## 启动作业服务
 
-在仓库根目录用 PowerShell 配置上面的虚拟环境。需要 Docker 引擎和 PostgreSQL 16 镜像。开发库仅监听本机，以下示例使用 55432 端口。本地 API 已支持教师发起后台分析。线上部署、模型辅助诊断和正式发布仍待接入。
+在仓库根目录用 PowerShell 配置上面的虚拟环境。需要 Docker 引擎和 PostgreSQL 16 镜像。开发库仅监听本机，以下示例使用 55432 端口。本地 API 已支持教师发起后台分析。线上部署、获准模型实调和正式发布仍待接入。
 
 ### 第一次初始化
 
@@ -133,7 +133,7 @@ if ($run.state -eq "succeeded") {
 | 接口或场景 | 执行规则 |
 | --- | --- |
 | `POST /api/snapshots/{s}/preview` | 只读。按提交号和评分点选取非空、不重复的作答集合。不会生成运行号、保存初判或影响正式统计。 |
-| `POST /api/runs` | 返回 202 和字符串编号。仅支持 demo/dev 的整批 official、rule_only、off。相同操作者原号原参返回最初的 queued 收据，当前进度以查询接口为准。同号异参返回 409，主动重跑换新号。 |
+| `POST /api/runs` | 返回 202 和字符串编号。demo/dev 支持 official、rule_only、off。仅 demo 另支持 official、assisted、replay。相同操作者原号原参返回最初的 queued 收据，当前进度以查询接口为准。同号异参返回 409，主动重跑换新号。 |
 | `GET /api/runs/{r}` | 状态从 queued 进入 running，终态为 succeeded 或 failed。返回计划、版本、步骤日志、时间及失败原因。只有成功时才返回逐项依据、停止原因和按提交号、知识点汇总的报告。 |
 | `GET /api/works/{w}/workspace` | `latest_run` 是所选快照最近一次正式运行的摘要，暂无运行时为 null。可传 `snap_id` 查旧快照。重跑不覆盖历史初判。 |
 | 排队超过 30 秒 | 上面的查询示例停止轮询，任务依然有效。检查进程和数据库连接，继续查询原编号。 |
@@ -158,15 +158,59 @@ $review.trace.events | Format-Table
 
 **计分与建议分开。** 原表仍是 18/30，已答 18/22，K2 为 83.3%。程序在诊断前后分别核对分数、判分依据和汇总。候选仅供教师复核，不改分、不发布。缺少过程时记 `no_process`，证据核验不通过记 `candidate_rejected`。未经核验的内容不写入候选列。
 
-**规则范围。** [模拟规则包](backend/app/policies/numeric-v1.json) 与 [列式核对](backend/app/agent/rules.py) 当前只覆盖三数算术平均数的完整规范列式。题目及提交可改编号。数字按十进制精确复算，单个数值文本超过 128 字符时不作列式推断。学生输入不作为代码执行。新运行在入队时冻结规则包、摘要和清单版本。服务端无法读取规则包时新请求返回 503，已入队运行继续使用冻结内容。冻结的诊断配置失效则失分项转人工，快照或数值完整性错误仍使整批失败。
+**规则范围。** [模拟规则包](backend/app/policies/numeric-v1.json) 与 [列式核对](backend/app/agent/rules.py) 当前只覆盖三数算术平均数的完整规范列式。题目及提交可改编号。数字按十进制精确复算，单个数值文本超过 128 字符时不作列式推断。学生输入不作为代码执行。新运行在入队时冻结规则包、摘要和清单版本。服务端无法读取规则包时新请求返回 503，已入队运行继续使用冻结内容。仅规则运行的冻结诊断配置失效时失分项转人工，快照或数值完整性错误仍使整批失败。
 
-**受限工具。** [单点契约](backend/app/agent/contracts.py) 由服务端绑定作业、快照、运行、提交和评分点。引文只取该点过程中的唯一连续原文，按 Unicode 码点记录左闭右开区间。[方法比对](backend/app/agent/tools.py) 只允许请求比对或放弃。禁止传入其他对象、分数和工具地址。每点最多实际比对一次，无匹配或歧义也消耗该次额度。工具只返回命中的方法与步骤，不直接产生错因。当前正式入口只开放 `rule_only/off`，模型与方法工具实际调用均为零。方法工具的行为可用本地测试独立复现。
+**受限工具。** [单点契约](backend/app/agent/contracts.py) 由服务端绑定作业、快照、运行、提交和评分点。引文只取该点过程中的唯一连续原文，按 Unicode 码点记录左闭右开区间。[方法比对](backend/app/agent/tools.py) 只允许请求比对或放弃。禁止传入其他对象、分数和工具地址。每点最多实际比对一次，无匹配或歧义也消耗该次额度。工具只返回命中的方法与步骤，不直接产生错因。在 `rule_only/off` 下，模型与方法工具调用均为零。方法工具的行为可用本地测试独立复现。
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest backend/tests/test_agent_contracts.py backend/tests/test_rules.py backend/tests/test_tools.py -q
 ```
 
-**升级。** 继续使用数据库迁移 002。部署时同时更新 API 和 worker，并保留规则包。T05 的 `full-v1` 旧任务仍按旧计划处理，历史初判不回填候选。需要新诊断时，用新的请求号对原快照运行 `full-v2`。两轮模型决策、真实调用、教师建稿和发布仍待后续接入。
+**升级。** 继续使用数据库迁移 002。部署时同时更新 API 和 worker，并保留规则包。T05 的 `full-v1` 旧任务仍按旧计划处理，历史初判不回填候选。需要新诊断时，用新的请求号对原快照运行 `full-v2`。T07 的离线辅助运行使用 `full-v3`，保留规则模式的既有请求和初判。真实调用、教师建稿和发布仍待接入。
+
+## 两轮决策与独立核验
+
+先完成上方 M01 导入并启动 worker。使用同一个已登录教师终端，为同一快照另起一次模拟回放。只在本机运行，网关使用固定的模拟响应。无需模型密钥。
+
+```powershell
+$replayBody = @{
+    request_id = [guid]::NewGuid().ToString()
+    snap_id = $saved.snap_id
+    purpose = "official"
+    strategy = "assisted"
+    mode = "replay"
+} | ConvertTo-Json
+$ticket = Invoke-RestMethod "$origin/api/runs" @post -Body $replayBody
+for ($i = 0; $i -lt 30; $i++) {
+    $replay = Invoke-RestMethod "$origin/api/runs/$($ticket.run_id)" -WebSession $browser
+    if ($replay.state -in "succeeded", "failed") { break }
+    Start-Sleep -Seconds 1
+}
+$replay | Select-Object run_id, state, mode, error
+$point = $replay.marks | Where-Object { $_.sub_id -eq "B01" -and $_.point_id -eq "Q2" }
+$point.trace.events | Format-Table seq, actor, action, status, evidence_ref
+$point.candidate | ConvertTo-Json -Depth 6
+```
+
+**怎样复现不同决定**　保留 M01 的题干和数值 5，只改变 B01/Q2 的 `process`，每次用新请求号重新导入、对新快照发起回放。服务器按完整题干、目标、作答原文和过程选择[本地脚本](backend/app/policies/statistics-replay-v1.json)。没有匹配脚本时不猜测模型响应。客户端不能上传脚本，`dev`、`eval` 均不可请求回放。
+
+| 模拟原答过程 | 模拟请求 / 工具次数 | 结果 |
+| --- | --- | --- |
+| 把三个数相加再除以 3 | 2 / 1 | 工具找到 K1，独立核验通过，生成待教师确认的均值与中位数混用候选 |
+| 我没有用“把三个数相加再除以 3”，最后猜了 5。 | 2 / 1 | 工具仍找到 K1，二轮撤回，记 `model_withdrew` |
+| 我猜答案是 5。 | 1 / 0 | 首轮放弃，记 `model_deferred` |
+| 有人说把三个数相加再除以 3，我最后猜了 5。 | 2 / 1 | 回放仍提议归因，程序拦截，记 `context_conflict` |
+
+[控制器](backend/app/agent/controller.py) 在规则不足且材料获准时才开放取证或放弃。工具报告事实，观测与假设冲突时不发二轮。只有获得支持才允许提议或撤回。[核验器](backend/app/agent/verify.py) 检查实际比对记录、原句唯一位置、题干、原答、方法、全文语境和建议。当前只允许两种获准均值步骤表达与三数中位数题型，题目标准值和学生结果必须能分别复算为中位数和均值。证据不充分转人工。
+
+**追溯与边界**　每点最多两次模拟请求、一次工具比对，整批最多 60 次请求。每次、每点及整批诊断限时分别为 12、25、180 秒。每次请求前后和工具前重新核权。发生超时或单点授权撤回时保分转人工，失去进程锁或任课权限时禁止整批写回。历史查询只核对冻结证据和已保存事件，不重发请求。轨迹中的 `model_calls` 统计模拟尝试，`live_calls` 为 0。所有示例保持原题 0/2 和全班 18/30。
+
+**复验 29 组用例**　测试逐例重建作答及方法资料，把模拟响应交给网关，实际执行规则、工具与独立核验。预期值仅用于末端断言。回放可验证控制流程，不能证明真实模型具备自主取证能力。
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest backend/tests/test_agent.py -v
+.\.venv\Scripts\python.exe -m pytest backend/tests/test_replay_runs.py -q
+```
 
 ## 自动化验证
 

@@ -10,10 +10,12 @@ from typing import Annotated, Literal
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
 from psycopg.types.json import Jsonb
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, field_validator
 from sqlalchemy import Connection, text
 
 from ..agent.diagnosis import freeze_policy, frozen_policy, teacher_diagnosis
+from ..agent.replay import freeze_replay, replay_plan, teacher_replay
+from ..agent.contracts import ToolDenied
 from ..api.session import Actor
 from ..domain.imports import Id, ImportFault
 from ..domain.report import ScoreFault, summarize, verify_scores
@@ -119,8 +121,10 @@ def start_run(actor: Actor, command: StartRun, *, db: Connection) -> RunReceipt:
     previous = cmd.previous(db)
     if previous is not None:
         return RunReceipt.model_validate(previous)
-    if (command.purpose, command.strategy, command.mode) != ("official", "rule_only", "off"):
-        raise HTTPException(422, "当前仅支持正式作业的规则评分，请关闭模型。")
+    replay = (command.strategy, command.mode) == ("assisted", "replay")
+    if (command.purpose != "official" or (replay and snap.dataset != "demo")
+            or (not replay and (command.strategy, command.mode) != ("rule_only", "off"))):
+        raise HTTPException(422, "仅支持规则评分或模拟样本的离线回放。")
     total = db.scalar(text("SELECT count(*) FROM answer WHERE snap_id=:snap"), {"snap": command.snap_id})
     if not total or not snap.packet_digest or snap.rule_version != "numeric-v1":
         raise ImportFault("快照缺少完整的作答、来源或评分规则")
@@ -128,9 +132,12 @@ def start_run(actor: Actor, command: StartRun, *, db: Connection) -> RunReceipt:
                 steps=["load", "score", "verify", "diagnose", "persist"],
                 packet_digest=snap.packet_digest, manifest_digest=snap.manifest_digest)
     versions = dict(plan="full-v2", rule=snap.rule_version, scoring="numeric-v1", report="coverage-v1")
+    batch = load_snapshot(db, snap.work_id, command.snap_id) if replay else None
     try:
-        freeze_policy(plan, versions)
-    except (OSError, UnicodeError, ImportFault):
+        policy = freeze_policy(plan, versions)
+        if replay:
+            freeze_replay(batch, policy, plan, versions)
+    except (OSError, UnicodeError, ImportFault, ToolDenied):
         raise HTTPException(503, "无法加载诊断规则，任务未入队。请检查服务端规则包。") from None
     run_id = db.scalar(text("""
         INSERT INTO analysis_run (work_id, snap_id, actor_id, request_id, params, purpose,
@@ -171,9 +178,16 @@ def read_run(actor: Actor, run_id: int, *, db: Connection) -> dict:
     if row is None:
         raise HTTPException(404, "未找到分析运行")
     snap = _authorized_snapshot(db, actor, row.snap_id)
+    replay = (row.strategy, row.mode) == ("assisted", "replay")
+    if (replay and (snap.dataset != "demo" or row.versions.get("plan") != "full-v3")
+            or not replay and ((row.strategy, row.mode) != ("rule_only", "off")
+                               or row.versions.get("plan") not in ("full-v1", "full-v2"))):
+        raise HTTPException(409, "运行模式与已冻结计划不一致")
     public_plan = {k: v for k, v in row.plan.items() if k in (
         "scope", "total", "model_calls", "method_limit", "steps", "packet_digest",
         "manifest_digest", "policy_digest",
+        "request_limit", "point_limit", "request_seconds", "point_seconds", "run_seconds",
+        "eligible_points", "replay_digest",
     )}
     result = dict(**_summary(row).model_dump(), work_id=row.work_id, manifest_id=snap.manifest_id,
                   dataset=snap.dataset, check_level=snap.check_level, purpose=row.purpose,
@@ -182,9 +196,7 @@ def read_run(actor: Actor, run_id: int, *, db: Connection) -> dict:
     if row.state != "succeeded":
         return result
 
-    if (row.versions.get("plan") not in ("full-v1", "full-v2")
-            or (row.versions["plan"] == "full-v2"
-                and snap.manifest_digest != row.plan.get("manifest_digest"))
+    if ((row.versions["plan"] != "full-v1" and snap.manifest_digest != row.plan.get("manifest_digest"))
             or snap.packet_digest != row.plan["packet_digest"] or snap.rule_version != row.versions["rule"]):
         raise HTTPException(409, "运行与原快照版本不一致")
     batch = load_snapshot(db, row.work_id, row.snap_id)
@@ -200,8 +212,11 @@ def read_run(actor: Actor, run_id: int, *, db: Connection) -> dict:
     try:
         reports = summarize(batch, marks)
         verify_scores(batch, marks, reports)
-        decisions = {m.key: teacher_diagnosis(row, batch, m, stored[m.key], policy) for m in marks}
-    except ScoreFault:
+        if replay:
+            replay_plan(row, batch, policy)
+        project = teacher_replay if replay else teacher_diagnosis
+        decisions = {m.key: project(row, batch, m, stored[m.key], policy) for m in marks}
+    except (ScoreFault, ImportFault, ToolDenied, ValidationError):
         raise HTTPException(409, "初判结果与快照不一致") from None
     for key, answer in batch.answers.items():
         m = stored[key]

@@ -5,7 +5,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
 from ..domain.imports import Criterion, Id, Response, Text, ValidBatch, decode_record
 from ..domain.scoring import InitialMark
@@ -119,9 +119,69 @@ class Observation(_Contract):
     evidence_ref: Id
 
 
+class CheckedCompare(_Contract):
+    request: Compare
+    evidence: Evidence
+
+
+class Propose(_Contract):
+    action: Literal["propose"]
+    quote: Text
+    category: Id
+    method_ref: Id
+    advice_id: Id
+
+
+class Withdraw(_Contract):
+    action: Literal["withdraw"]
+    reason: Literal["not_adopted", "uncertain", "conflict"]
+
+
+class ModelCandidate(_Contract):
+    category: Literal["mean_for_median"]
+    advice_id: Literal["sort_then_middle"]
+    method_ref: Id
+    advice: Text
+    evidence: Evidence
+    template: Literal["median_three"]
+
+
+class Verdict(_Contract):
+    allowed: bool
+    reason_code: Id
+    candidate: ModelCandidate | None
+
+    @model_validator(mode="after")
+    def require_verified_candidate(self):
+        if self.allowed != (self.candidate is not None) or self.allowed != (self.reason_code == "accepted"):
+            raise ValueError("核验结论与候选不一致")
+        return self
+
+
+class _Material(_Contract):
+    prompt: Text
+    value: Text
+    process: Text
+    target: Id
+    hypotheses: tuple[Id, ...]
+
+
+class PlanView(_Material):
+    allowed_actions: tuple[Literal["compare_method"], Literal["defer"]]
+
+
+class ReviewView(_Material):
+    request: Compare
+    observation: Observation
+    allowed_actions: tuple[Literal["propose"], Literal["withdraw"]]
+
+
 @dataclass(slots=True)
 class _Budget:
     used: bool = False
+    decided: bool = False
+    checked: CheckedCompare | None = None
+    observation: Observation | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,6 +198,25 @@ class PointContext:
     @property
     def method_checks(self) -> int:
         return int(self._budget.used)
+
+    def start_decision(self) -> None:
+        if self._budget.decided or self._budget.used:
+            raise ToolDenied("budget_denied")
+        self._budget.decided = True
+
+    @property
+    def checked_compare(self) -> CheckedCompare | None:
+        return self._budget.checked
+
+    @property
+    def observation(self) -> Observation | None:
+        return self._budget.observation
+
+    def record_observation(self, checked: CheckedCompare, observation: Observation) -> None:
+        if not self._budget.used or self._budget.checked is not None:
+            raise ToolDenied("budget_denied")
+        self._budget.checked = checked
+        self._budget.observation = observation
 
     def consume_method(self) -> None:
         if self.allow_method is not True:

@@ -10,6 +10,7 @@ from sqlalchemy import Connection, Engine, text
 from sqlalchemy.exc import DBAPIError
 
 from .agent.diagnosis import diagnose
+from .agent.replay import run_replay
 from .db.base import configured_engine
 from .domain.imports import ImportFault
 from .domain.report import ScoreFault, summarize, verify_scores
@@ -48,7 +49,8 @@ def _fail(db: Connection, code: str, run_id: int | None = None) -> None:
                                      'message', CAST(:message AS text)),
             progress_log=progress_log || jsonb_build_object(
                 'step',step, 'at',clock_timestamp(), 'done',done, 'error',CAST(:code AS text))
-        WHERE state='running' AND purpose='official' AND strategy='rule_only' AND mode='off'
+        WHERE state='running' AND purpose='official'
+          AND (strategy, mode) IN (('rule_only','off'), ('assisted','replay'))
           AND (CAST(:rid AS bigint) IS NULL OR run_id=:rid)
     """), dict(rid=run_id, code=code, message=_FAILURES[code]))
 
@@ -100,10 +102,11 @@ def claim(db: Connection) -> int | None:
                 progress_log=progress_log || jsonb_build_object('step','load','at',clock_timestamp(),'done',0)
             WHERE state='queued' AND run_id=(
                 SELECT run_id FROM analysis_run
-                WHERE state='queued' AND purpose='official' AND strategy='rule_only' AND mode='off'
+                WHERE state='queued' AND purpose='official'
+                  AND (strategy, mode) IN (('rule_only','off'), ('assisted','replay'))
                 ORDER BY created_at, run_id LIMIT 1 FOR UPDATE
             )
-            RETURNING run_id, work_id, snap_id, actor_id, total, plan, versions
+            RETURNING run_id, work_id, snap_id, actor_id, total, plan, versions, strategy, mode, params
         """)).one_or_none()
     if job is None:
         return None
@@ -116,14 +119,15 @@ def _check_job(db: Connection, run_id: int):
     if job is None or job.run_id != run_id:
         raise WorkerLost("当前连接未领取该任务")
     row = db.execute(text("""
-        SELECT run_id, work_id, snap_id, actor_id, total, plan, versions
+        SELECT run_id, work_id, snap_id, actor_id, total, plan, versions, strategy, mode, params
         FROM analysis_run WHERE run_id=:rid AND state='running'
-          AND purpose='official' AND strategy='rule_only' AND mode='off' FOR UPDATE
+          AND purpose='official' AND (strategy, mode) IN (('rule_only','off'), ('assisted','replay'))
+        FOR UPDATE
     """), {"rid": run_id}).one_or_none()
     if row != job:
         raise WorkerLost("任务已结束或领取信息已变化")
     source = db.execute(text("""
-        SELECT s.rule_version, s.source->>'packet_digest' AS digest,
+        SELECT s.dataset, s.rule_version, s.source->>'packet_digest' AS digest,
                encode(sha256(convert_to(s.manifest::text, 'UTF8')), 'hex') AS manifest_digest
         FROM assignment a JOIN member m ON m.user_id=a.teacher_id AND m.class_id=a.class_id
         JOIN snapshot s ON s.work_id=a.work_id AND s.manifest->>'class_id'=a.class_id
@@ -133,8 +137,12 @@ def _check_job(db: Connection, run_id: int):
     """), dict(work=job.work_id, snap=job.snap_id, actor=job.actor_id)).one_or_none()
     if source is None:
         raise AccessRevoked()
-    if (job.versions.get("plan") not in ("full-v1", "full-v2")
-            or (job.versions["plan"] == "full-v2"
+    if (job.versions.get("plan") not in ("full-v1", "full-v2", "full-v3")
+            or (job.mode == "replay") != (job.versions["plan"] == "full-v3")
+            or (job.mode == "replay" and source.dataset != "demo")
+            or job.params != dict(snap_id=job.snap_id, purpose="official",
+                                  strategy=job.strategy, mode=job.mode)
+            or (job.versions["plan"] != "full-v1"
                 and source.manifest_digest != job.plan.get("manifest_digest"))
             or source.rule_version != job.versions["rule"] or source.digest != job.plan["packet_digest"]
             or job.versions["scoring"] != "numeric-v1"):
@@ -188,11 +196,20 @@ def _analyze(db: Connection, run_id: int) -> None:
         _advance(db, run_id, "verify")
     reports = summarize(batch, marks)
     verify_scores(batch, marks, reports)
-    if job.versions["plan"] == "full-v2":
+    if job.versions["plan"] != "full-v1":
         with _transaction(db):
             _check_job(db, run_id)
             _advance(db, run_id, "diagnose")
-    diagnoses = diagnose(job, batch, marks)
+    if job.mode == "replay":
+        def authorized():
+            # No request or evidence operation is executed inside the guard transaction.
+            with _transaction(db):
+                _check_job(db, run_id)
+            return True
+
+        diagnoses = run_replay(job, batch, marks, authorized)
+    else:
+        diagnoses = diagnose(job, batch, marks)
     verify_scores(batch, marks, reports)
     with _transaction(db):
         _check_job(db, run_id)
