@@ -9,6 +9,7 @@ from psycopg.types.json import Jsonb
 from sqlalchemy import Connection, Engine, text
 from sqlalchemy.exc import DBAPIError
 
+from .agent.diagnosis import diagnose
 from .db.base import configured_engine
 from .domain.imports import ImportFault
 from .domain.report import ScoreFault, summarize, verify_scores
@@ -122,7 +123,8 @@ def _check_job(db: Connection, run_id: int):
     if row != job:
         raise WorkerLost("任务已结束或领取信息已变化")
     source = db.execute(text("""
-        SELECT s.rule_version, s.source->>'packet_digest' AS digest
+        SELECT s.rule_version, s.source->>'packet_digest' AS digest,
+               encode(sha256(convert_to(s.manifest::text, 'UTF8')), 'hex') AS manifest_digest
         FROM assignment a JOIN member m ON m.user_id=a.teacher_id AND m.class_id=a.class_id
         JOIN snapshot s ON s.work_id=a.work_id AND s.manifest->>'class_id'=a.class_id
         WHERE a.work_id=:work AND s.snap_id=:snap AND m.user_id=:actor
@@ -131,7 +133,10 @@ def _check_job(db: Connection, run_id: int):
     """), dict(work=job.work_id, snap=job.snap_id, actor=job.actor_id)).one_or_none()
     if source is None:
         raise AccessRevoked()
-    if (source.rule_version != job.versions["rule"] or source.digest != job.plan["packet_digest"]
+    if (job.versions.get("plan") not in ("full-v1", "full-v2")
+            or (job.versions["plan"] == "full-v2"
+                and source.manifest_digest != job.plan.get("manifest_digest"))
+            or source.rule_version != job.versions["rule"] or source.digest != job.plan["packet_digest"]
             or job.versions["scoring"] != "numeric-v1"):
         raise ImportFault("冻结输入版本不一致")
     return job
@@ -146,20 +151,18 @@ def _advance(db: Connection, run_id: int, step: str, done: int = 0) -> None:
     """), dict(rid=run_id, step=step, done=done))
 
 
-def _persist(db, job, batch, marks):
+def _persist(db, job, marks, diagnoses):
     rows = []
     for mark in marks:
-        blank = batch.answers[mark.key].status == "blank"
-        manual = not blank and mark.score < batch.points[mark.point_id].max_score
-        stop = "blank" if blank else "teacher_review" if manual else "full_credit"
-        trace = {"tool": "score", "version": job.versions["scoring"], "verified": True,
-                 "stop": stop, "model_calls": 0, "method_checks": 0}
+        decision = diagnoses[mark.key]
+        candidate = decision.candidate
         rows.append(dict(rid=job.run_id, snap=job.snap_id, sub=mark.sub_id, point=mark.point_id,
-                         score=mark.score, basis=mark.basis, outcome="manual" if manual else "skip",
-                         trace=Jsonb(trace)))
+                         score=mark.score, basis=mark.basis, outcome=decision.outcome,
+                         candidate=Jsonb(candidate.model_dump()) if candidate is not None else None,
+                         trace=Jsonb(decision.trace)))
     db.execute(text("""
-        INSERT INTO mark (run_id, snap_id, sub_id, point_id, score, basis, outcome, trace)
-        VALUES (:rid, :snap, :sub, :point, :score, :basis, :outcome, :trace)
+        INSERT INTO mark (run_id, snap_id, sub_id, point_id, score, basis, outcome, candidate, trace)
+        VALUES (:rid, :snap, :sub, :point, :score, :basis, :outcome, :candidate, :trace)
     """), rows)
     result = db.execute(text("""
         UPDATE analysis_run SET state='succeeded', step='complete', done=total,
@@ -185,6 +188,12 @@ def _analyze(db: Connection, run_id: int) -> None:
         _advance(db, run_id, "verify")
     reports = summarize(batch, marks)
     verify_scores(batch, marks, reports)
+    if job.versions["plan"] == "full-v2":
+        with _transaction(db):
+            _check_job(db, run_id)
+            _advance(db, run_id, "diagnose")
+    diagnoses = diagnose(job, batch, marks)
+    verify_scores(batch, marks, reports)
     with _transaction(db):
         _check_job(db, run_id)
         _advance(db, run_id, "persist", len(marks))
@@ -192,7 +201,7 @@ def _analyze(db: Connection, run_id: int) -> None:
         _check_job(db, run_id)
         if batch != load_snapshot(db, job.work_id, job.snap_id):
             raise ImportFault("评分期间输入已变化")
-        _persist(db, job, batch, marks)
+        _persist(db, job, marks, diagnoses)
 
 
 def execute(db: Connection, run_id: int) -> None:

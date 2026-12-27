@@ -13,6 +13,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 from sqlalchemy import Connection, text
 
+from ..agent.diagnosis import freeze_policy, frozen_policy, teacher_diagnosis
 from ..api.session import Actor
 from ..domain.imports import Id, ImportFault
 from ..domain.report import ScoreFault, summarize, verify_scores
@@ -78,7 +79,8 @@ def _authorized_snapshot(db: Connection, actor: Actor, snap_id: int):
     work = require_work(actor, work_id, "review", db=db, lock="read")
     snap = db.execute(text("""
         SELECT work_id, manifest_id, rule_version, dataset, check_level,
-               source->>'packet_digest' AS packet_digest
+               source->>'packet_digest' AS packet_digest,
+               encode(sha256(convert_to(manifest::text, 'UTF8')), 'hex') AS manifest_digest
         FROM snapshot
         WHERE snap_id=:snap AND work_id=:work AND dataset IN ('demo','dev')
           AND manifest->>'class_id'=:class_id
@@ -122,9 +124,14 @@ def start_run(actor: Actor, command: StartRun, *, db: Connection) -> RunReceipt:
     total = db.scalar(text("SELECT count(*) FROM answer WHERE snap_id=:snap"), {"snap": command.snap_id})
     if not total or not snap.packet_digest or snap.rule_version != "numeric-v1":
         raise ImportFault("快照缺少完整的作答、来源或评分规则")
-    plan = dict(scope="all", total=total, model_calls=0, steps=["load", "score", "verify", "persist"],
-                packet_digest=snap.packet_digest)
-    versions = dict(plan="full-v1", rule=snap.rule_version, scoring="numeric-v1", report="coverage-v1")
+    plan = dict(scope="all", total=total, model_calls=0,
+                steps=["load", "score", "verify", "diagnose", "persist"],
+                packet_digest=snap.packet_digest, manifest_digest=snap.manifest_digest)
+    versions = dict(plan="full-v2", rule=snap.rule_version, scoring="numeric-v1", report="coverage-v1")
+    try:
+        freeze_policy(plan, versions)
+    except (OSError, UnicodeError, ImportFault):
+        raise HTTPException(503, "无法加载诊断规则，任务未入队。请检查服务端规则包。") from None
     run_id = db.scalar(text("""
         INSERT INTO analysis_run (work_id, snap_id, actor_id, request_id, params, purpose,
                                   strategy, mode, state, step, done, total, progress_log, plan, versions)
@@ -164,39 +171,47 @@ def read_run(actor: Actor, run_id: int, *, db: Connection) -> dict:
     if row is None:
         raise HTTPException(404, "未找到分析运行")
     snap = _authorized_snapshot(db, actor, row.snap_id)
+    public_plan = {k: v for k, v in row.plan.items() if k in (
+        "scope", "total", "model_calls", "method_limit", "steps", "packet_digest",
+        "manifest_digest", "policy_digest",
+    )}
     result = dict(**_summary(row).model_dump(), work_id=row.work_id, manifest_id=snap.manifest_id,
                   dataset=snap.dataset, check_level=snap.check_level, purpose=row.purpose,
-                  strategy=row.strategy, mode=row.mode, plan=row.plan, versions=row.versions,
+                  strategy=row.strategy, mode=row.mode, plan=public_plan, versions=row.versions,
                   progress_log=row.progress_log, marks=[], report=None)
     if row.state != "succeeded":
         return result
 
-    if snap.packet_digest != row.plan["packet_digest"] or snap.rule_version != row.versions["rule"]:
+    if (row.versions.get("plan") not in ("full-v1", "full-v2")
+            or (row.versions["plan"] == "full-v2"
+                and snap.manifest_digest != row.plan.get("manifest_digest"))
+            or snap.packet_digest != row.plan["packet_digest"] or snap.rule_version != row.versions["rule"]):
         raise HTTPException(409, "运行与原快照版本不一致")
     batch = load_snapshot(db, row.work_id, row.snap_id)
     records = db.execute(text("""
-        SELECT sub_id, point_id, score, basis, outcome, trace
+        SELECT sub_id, point_id, score, basis, outcome, candidate, trace
         FROM mark WHERE run_id=:run AND snap_id=:snap
     """), dict(run=run_id, snap=row.snap_id))
     stored = {(m.sub_id, m.point_id): m for m in records}
     if stored.keys() != batch.answers.keys() or len(stored) != row.total:
         raise HTTPException(409, "初判明细与快照不一致")
-    marks = []
+    marks = [InitialMark(*key, stored[key].score, stored[key].basis) for key in batch.answers]
+    policy = frozen_policy(row)
+    try:
+        reports = summarize(batch, marks)
+        verify_scores(batch, marks, reports)
+        decisions = {m.key: teacher_diagnosis(row, batch, m, stored[m.key], policy) for m in marks}
+    except ScoreFault:
+        raise HTTPException(409, "初判结果与快照不一致") from None
     for key, answer in batch.answers.items():
         m = stored[key]
         point = batch.points[m.point_id]
-        marks.append(InitialMark(*key, m.score, m.basis))
         result["marks"].append(dict(sub_id=m.sub_id, point_id=m.point_id,
                                     question_id=point.question_id,
                                     student_code=batch.students[m.sub_id], concept_id=point.concept_id,
                                     status=answer.status, max_score=point.max_score_raw,
                                     score=format(m.score, "f"), basis=m.basis,
-                                    outcome=m.outcome, trace=m.trace))
-    try:
-        reports = summarize(batch, marks)
-        verify_scores(batch, marks, reports)
-    except ScoreFault:
-        raise HTTPException(409, "初判结果与快照不一致") from None
+                                    **decisions[key]))
     # Submission and concept ids are user data, including legitimate "_sa" prefixes.
     result["report"] = jsonable_encoder(asdict(reports), sqlalchemy_safe=False,
                                         custom_encoder={Decimal: lambda d: format(d, "f")})

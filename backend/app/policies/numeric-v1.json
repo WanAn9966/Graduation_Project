@@ -1,0 +1,21 @@
+{
+  "version": "numeric-diagnosis-v1",
+  "rule_version": "numeric-v1",
+  "mean": {
+    "template": "mean_three",
+    "target_ref": "K1",
+    "count": 3,
+    "prompt_prefix": "计算",
+    "separator": "、",
+    "prompt_suffix": "的算术平均数。",
+    "category": "calculation_mismatch",
+    "advice_id": "recheck_mean",
+    "advice": "请重新核对三个数的和，再用总和除以 3。"
+  },
+  "methods": [
+    {"ref": "K1", "steps": ["sum", "divide_count"]},
+    {"ref": "K2", "steps": ["sort", "take_middle"]}
+  ],
+  "hypothesis": "uses_mean",
+  "refute_if": "not_adopted"
+}

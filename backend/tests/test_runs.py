@@ -96,20 +96,28 @@ def test_queue_replay_projection_and_frozen_results(teacher, snap, db_engine):
     assert result["plan"]["model_calls"] == 0
     assert result["started_at"] and result["ended_at"] and not result["error"]
     assert [e["step"] for e in result["progress_log"]] == [
-        "queued", "load", "score", "verify", "persist", "complete"]
+        "queued", "load", "score", "verify", "diagnose", "persist", "complete"]
     assert result["report"]["earned"] == "18"
     assert result["report"]["by_student"]["B02"]["earned"] == "5"
     assert result["report"]["by_concept"]["K2"]["rate"] == "83.3"
     marks = {(m["sub_id"], m["point_id"]): m for m in result["marks"]}
     assert len(marks) == 12
-    assert sum(m["outcome"] == "manual" for m in marks.values()) == 2
+    assert sum(m["outcome"] == "manual" for m in marks.values()) == 1
+    assert marks["B02", "Q1"]["outcome"] == "rule"
     assert marks["B01", "Q2"]["outcome"] == "manual"
     assert marks["B03", "Q1"]["outcome"] == "skip"
     assert marks["B02", "Q3a"]["question_id"] == marks["B02", "Q3b"]["question_id"] == "Q3"
     assert all(m["trace"]["stop"] and m["basis"] for m in marks.values())
     assert "把三个数" not in str(result)
     assert submit(teacher, snap, "one") == first
-    assert detail(teacher, second["run_id"])["marks"] == result["marks"]
+    replay = detail(teacher, second["run_id"])
+    assert replay["report"] == result["report"]
+    for current, previous in zip(replay["marks"], result["marks"], strict=True):
+        # Evidence is scoped to its own run and measured timings can differ.
+        assert current["trace"]["stop"] == previous["trace"]["stop"]
+        assert {k: v for k, v in current.items() if k not in ("trace", "candidate")} == {
+            k: v for k, v in previous.items() if k not in ("trace", "candidate")
+        }
     latest = teacher.get(WORKSPACE).json()["latest_run"]
     assert latest["run_id"] == second["run_id"] and latest["state"] == "succeeded"
     assert "marks" not in latest and "report" not in latest
