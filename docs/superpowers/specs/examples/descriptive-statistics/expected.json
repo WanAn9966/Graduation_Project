@@ -1,0 +1,172 @@
+{
+  "schema_version": "mock-1",
+  "source": "需求 v0.2 第 03、07、08 节的模拟预期，非系统实测",
+  "work_id": "W01",
+  "point_order": [
+    "Q1",
+    "Q2",
+    "Q3a",
+    "Q3b"
+  ],
+  "rows": 12,
+  "answered": 9,
+  "blank": 3,
+  "marks": {
+    "B01": [
+      2,
+      0,
+      3,
+      3
+    ],
+    "B02": [
+      0,
+      2,
+      3,
+      0
+    ],
+    "B03": [
+      0,
+      2,
+      0,
+      3
+    ]
+  },
+  "score_by_student": {
+    "S01": 8,
+    "S02": 5,
+    "S03": 5
+  },
+  "class_score": [
+    18,
+    30
+  ],
+  "concepts": {
+    "K1": {
+      "score": [
+        8,
+        10
+      ],
+      "people": [
+        2,
+        3
+      ],
+      "points": [
+        4,
+        6
+      ],
+      "lost": 2,
+      "blank_max": 5
+    },
+    "K2": {
+      "score": [
+        10,
+        12
+      ],
+      "people": [
+        3,
+        3
+      ],
+      "points": [
+        5,
+        6
+      ],
+      "lost": 2,
+      "blank_max": 3
+    }
+  },
+  "variants": [
+    {
+      "case_id": "A02",
+      "change": "B01 Q1 设为 5.0",
+      "class_score": [
+        18,
+        30
+      ],
+      "K1": [
+        8,
+        10
+      ]
+    },
+    {
+      "case_id": "A02",
+      "change": "B01 Q1 设为 0",
+      "class_score": [
+        16,
+        30
+      ],
+      "K1": [
+        6,
+        10
+      ]
+    },
+    {
+      "case_id": "A03",
+      "change": "B01 Q2 设为未答并去掉原值和过程",
+      "class_score": [
+        18,
+        30
+      ],
+      "K2": [
+        10,
+        10
+      ],
+      "K2_points": [
+        4,
+        6
+      ]
+    },
+    {
+      "case_id": "A03",
+      "change": "所有 K1 评分点设为未答并去掉原值和过程",
+      "class_score": [
+        10,
+        30
+      ],
+      "K1": [
+        0,
+        0
+      ],
+      "K1_status": "insufficient"
+    },
+    {
+      "case_id": "A06",
+      "change": "教师获准将 B02 Q1 从 0 改为 1 分，理由为列式正确",
+      "class_score": [
+        19,
+        30
+      ],
+      "S02": 6,
+      "K1": [
+        9,
+        10
+      ],
+      "K2": [
+        10,
+        12
+      ]
+    }
+  ],
+  "hypothetical_eval": {
+    "condition": "仅假设教师按结果判分，且两组各自的候选都获认可",
+    "agreement": [
+      9,
+      9
+    ],
+    "rule_coverage": [
+      1,
+      2
+    ],
+    "assisted_coverage": [
+      2,
+      2
+    ],
+    "rule_reasonable": [
+      1,
+      1
+    ],
+    "assisted_reasonable": [
+      2,
+      2
+    ]
+  }
+}

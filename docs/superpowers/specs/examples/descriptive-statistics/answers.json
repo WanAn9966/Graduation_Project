@@ -1,0 +1,85 @@
+{
+  "schema_version": "mock-1",
+  "source": "模拟作答导出",
+  "work_id": "W01",
+  "manifest_id": "M01",
+  "submissions": [
+    {
+      "sub_id": "B01",
+      "student_code": "S01",
+      "answers": [
+        {
+          "point_id": "Q1",
+          "status": "answered",
+          "raw_value": "5"
+        },
+        {
+          "point_id": "Q2",
+          "status": "answered",
+          "raw_value": "5",
+          "process": "把三个数相加再除以 3"
+        },
+        {
+          "point_id": "Q3a",
+          "status": "answered",
+          "raw_value": "6"
+        },
+        {
+          "point_id": "Q3b",
+          "status": "answered",
+          "raw_value": "5.5"
+        }
+      ]
+    },
+    {
+      "sub_id": "B02",
+      "student_code": "S02",
+      "answers": [
+        {
+          "point_id": "Q1",
+          "status": "answered",
+          "raw_value": "4",
+          "process": "(2+4+9)÷3=4"
+        },
+        {
+          "point_id": "Q2",
+          "status": "answered",
+          "raw_value": "4"
+        },
+        {
+          "point_id": "Q3a",
+          "status": "answered",
+          "raw_value": "6"
+        },
+        {
+          "point_id": "Q3b",
+          "status": "blank"
+        }
+      ]
+    },
+    {
+      "sub_id": "B03",
+      "student_code": "S03",
+      "answers": [
+        {
+          "point_id": "Q1",
+          "status": "blank"
+        },
+        {
+          "point_id": "Q2",
+          "status": "answered",
+          "raw_value": "4"
+        },
+        {
+          "point_id": "Q3a",
+          "status": "blank"
+        },
+        {
+          "point_id": "Q3b",
+          "status": "answered",
+          "raw_value": "5.5"
+        }
+      ]
+    }
+  ]
+}
