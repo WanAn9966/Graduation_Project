@@ -1,3 +1,4 @@
+import json
 from decimal import Decimal
 
 import pytest
@@ -163,8 +164,19 @@ def test_raw_json_rejected_before_coercion(text, key):
         parse_packet(text)
 
 
+@pytest.mark.parametrize("location", ["roster.3", "concepts.K1"])
+def test_manifest_rejects_unstorable_collection_values(manifest_data, location):
+    if location == "roster.3":
+        manifest_data["roster"].append("S04\0")
+    else:
+        manifest_data["concepts"]["K1"] = "知识点\0名称"
+    with pytest.raises(ImportFault) as error:
+        parse_manifest(json.dumps(manifest_data))
+    assert f"Manifest.{location} " in str(error.value)
+    assert "S04" not in str(error.value) and "知识点" not in str(error.value)
+
+
 def test_protocol_and_type_validation(manifest_data, packet_data):
-    import json
     manifest_data["questions"][0]["kind"] = "essay"
     with pytest.raises(ImportFault, match="kind"):
         parse_manifest(json.dumps(manifest_data))

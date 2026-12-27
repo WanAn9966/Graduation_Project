@@ -9,13 +9,22 @@ from decimal import Decimal, localcontext
 from types import MappingProxyType
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, StringConstraints, ValidationError
 
 
-Id = Annotated[str, StringConstraints(pattern=r"^\S+$")]
-Text = Annotated[str, StringConstraints(pattern=r"\S")]
 Key = tuple[str, str]
 _invalid_text = re.compile(r"[\x00\ud800-\udfff]")
+
+
+def _storable(value: str) -> str:
+    if _invalid_text.search(value):
+        raise ValueError("字段含不可存储的字符")
+    return value
+
+
+StoredStr = Annotated[str, AfterValidator(_storable)]
+Id = Annotated[StoredStr, StringConstraints(pattern=r"^\S+$")]
+Text = Annotated[StoredStr, StringConstraints(pattern=r"\S")]
 
 
 class ImportFault(ValueError):
@@ -30,13 +39,6 @@ class ImportFault(ValueError):
 class _Record(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
-    @field_validator("*")
-    @classmethod
-    def check_text(cls, value):
-        if isinstance(value, str) and _invalid_text.search(value):
-            raise ValueError("字段含不可存储的字符")
-        return value
-
 
 class Binding(_Record):
     sub_id: Id
@@ -47,7 +49,7 @@ class Question(_Record):
     question_id: Id
     kind: Literal["numeric"]
     prompt: Text
-    max_score: str
+    max_score: StoredStr
 
 
 class Method(_Record):
@@ -59,16 +61,16 @@ class Point(_Record):
     point_id: Id
     question_id: Id
     concept_id: Id
-    standard: str
-    max_score: str
+    standard: StoredStr
+    max_score: StoredStr
     methods: list[Method] | None = None
 
 
 class Answer(_Record):
     point_id: Id
     status: Literal["answered", "blank"]
-    raw_value: str | None = None
-    process: str | None = None
+    raw_value: StoredStr | None = None
+    process: StoredStr | None = None
 
 
 class Submission(Binding):

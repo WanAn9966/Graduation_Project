@@ -4,15 +4,17 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from threading import Barrier
+from time import monotonic
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event, text
 
+from app.api.session import Actor
 from app.domain.report import summarize, verify_scores
 from app.domain.scoring import score
 from app.main import build_app
-from app.services.imports import read_profiles
+from app.services.imports import import_batch, read_profiles
 from app.services.snapshots import load_snapshot
 from conftest import BACKEND, logged_in
 
@@ -105,6 +107,34 @@ def test_parallel_requests_commit_once(server, accounts, db_engine, packet_data,
     assert sorted((a.status_code, b.status_code)) == ([201, 409] if changed else [201, 201])
     if not changed:
         assert a.json() == b.json()
+    assert sizes(db_engine) == (1, 4, 3, 12, 1)
+
+
+def test_waiting_retry_takes_over_after_rollback(server, teacher, db_engine, packet, packet_data):
+    actor = Actor("T01", "C01", "teacher", None, False, 1)
+    body = {"request_id": "takeover", "packet": packet_data}
+    csrf = headers(teacher)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        # Closing the first connection rolls back both its snapshot and its receipt.
+        with db_engine.connect() as first:
+            discarded = import_batch(actor, "W01", "takeover", packet, db=first,
+                                     profiles=server.state.imports)
+            retry = pool.submit(teacher.post, IMPORT, headers=csrf, json=body)
+            blocked = text("""
+                SELECT EXISTS (
+                    SELECT FROM pg_locks
+                    WHERE locktype = 'advisory' AND NOT granted
+                      AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+                )
+            """)
+            deadline = monotonic() + 10
+            while not first.scalar(blocked):
+                assert not retry.done() and monotonic() < deadline, "重试没有等待首笔事务"
+        response = retry.result(timeout=10)
+    assert response.status_code == 201
+    assert response.json()["snap_id"] != discarded.snap_id
+    assert teacher.get(WORKSPACE).json()["snapshot"] == response.json()
+    assert teacher.post(IMPORT, headers=csrf, json=body).json() == response.json()
     assert sizes(db_engine) == (1, 4, 3, 12, 1)
 
 
