@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from pydantic import ValidationError
 
-from ..domain.imports import Key, ValidBatch
+from ..domain.imports import Key, Response, ValidBatch
 from .contracts import (
     CheckedCompare, Defer, PlanView, PointContext, Policy, ReviewView, ToolDenied, Withdraw, locate,
 )
@@ -39,7 +39,8 @@ def plan_run(batch: ValidBatch, policy: Policy) -> RunPlan:
     eligible = tuple(key for key, answer in batch.answers.items()
                      if answer.status == "answered" and answer.process is not None
                      and answer.value_num != batch.points[key[1]].standard
-                     and any(ref in methods for ref, _ in batch.points[key[1]].methods))
+                     and any(ref in methods for ref, _ in batch.points[key[1]].methods)
+                     and not _restricted(batch.points[key[1]].prompt, answer))
     return RunPlan(tuple(batch.answers), eligible)
 
 
@@ -78,8 +79,9 @@ class Budget:
 _PRIVATE = re.compile(r"姓名|学号|身份证|手机号|电话号码|邮箱|我是|我叫|studentid|[sb]\d{2,}|@|\d{11}", re.I)
 
 
-def _restricted(text: str) -> bool:
-    return len(text) > 2000 or bool(_PRIVATE.search("".join(text.split())))
+def _restricted(prompt: str, answer: Response) -> bool:
+    return any(len(text) > 2000 or _PRIVATE.search("".join(text.split()))
+               for text in (prompt, answer.process, answer.raw_value))
 
 
 def _request(ctx, gateway, budget, deadline, prior, events, view):
@@ -130,8 +132,7 @@ def decide(ctx: PointContext, gateway: ReplayGateway | None, budget: Budget) -> 
         return events.finish("model_off")
     if not any(ref == method.ref for ref, _ in ctx.point.methods for method in ctx.policy.methods):
         return events.finish("no_methods")
-    if (ctx.allow_method is not True or _restricted(ctx.point.prompt)
-            or _restricted(ctx.answer.process) or _restricted(ctx.answer.raw_value)):
+    if ctx.allow_method is not True or _restricted(ctx.point.prompt, ctx.answer):
         return events.finish("not_authorized")
     if budget.plan.method_limit < 1:
         return events.finish("budget_exhausted")

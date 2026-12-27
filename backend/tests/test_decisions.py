@@ -113,6 +113,28 @@ def test_unapproved_context_is_not_sent_even_if_the_quote_is_safe(batch, private
     assert gateway.calls == 0
 
 
+@pytest.mark.parametrize("field,text,eligible", [
+    ("process", "B01", False),
+    ("prompt", "请填写学号", False),
+    ("raw_value", "13912345678", False),
+    pytest.param("process", "算" * 2001, False, id="over-limit"),
+    pytest.param("process", "算" * 2000, True, id="at-limit"),
+    ("process", "先排序", True),
+])
+def test_planned_eligibility_matches_privacy_check_before_transport(m01, packet, field, text, eligible):
+    from app.domain.imports import validate
+
+    target = m01.questions[1] if field == "prompt" else packet.submissions[0].answers[1]
+    setattr(target, field, text)
+    batch = validate(m01, packet)
+    plan = plan_run(batch, load_policy())
+    gateway = ReplayGateway([dict(action="defer", reason="uncertain")])
+    result = decide(point(batch), gateway, Budget(plan))
+    assert result.stop == ("model_deferred" if eligible else "not_authorized")
+    assert gateway.calls == int(eligible)
+    assert plan.eligible == ((("B01", "Q2"),) if eligible else ())
+
+
 def test_permission_loss_after_first_request_discards_answer(batch):
     allowed = True
 
