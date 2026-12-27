@@ -1,14 +1,12 @@
 <script setup>
 import {ref, computed, reactive, nextTick, onMounted, onBeforeUnmount} from 'vue'
 import {
-  Layers, LayoutDashboard, ChartColumn, SquareCheckBig, ArrowLeftRight, ChevronDown,
-  CircleHelp, ArrowRight, UserRound, ChevronRight, BookOpen, RotateCcw, Play,
-  X, Check, History, CircleCheck, Send, ListChecks, Workflow, FileCheck2,
+  LibraryBig, NotebookText, ChartColumn, SquareCheckBig, ArrowLeftRight, ChevronDown,
+  CircleHelp, ArrowRight, UserRound, ChevronRight, RotateCcw, Play, CornerDownRight,
+  X, Check, History, CircleCheck, Send, ListChecks, Workflow, FileCheck2, PencilLine,
   ArrowUpRight, GraduationCap
 } from 'lucide-vue-next'
-import {demo,summary,normal,concepts,students,label,confirmOne,bulk,edit,approve,release,correct,percent} from './model.js'
-import Artwork from './Artwork.vue'
-import Ring from './Ring.vue'
+import {demo,summary,normal,concepts,students,points,label,confirmOne,bulk,edit,approve,release,correct,percent} from './model.js'
 import StatsBars from './StatsBars.vue'
 import Board from './Board.vue'
 import Review from './Review.vue'
@@ -16,7 +14,7 @@ import Student from './Student.vue'
 
 const state=reactive(demo())
 const nav=[
- {key:'home',name:'教师工作台',short:'工作台',icon:LayoutDashboard},
+ {key:'home',name:'教师工作台',short:'工作台',icon:NotebookText},
  {key:'board',name:'学情看板',short:'学情看板',icon:ChartColumn},
  {key:'review',name:'作答复核',short:'作答复核',icon:SquareCheckBig}
 ]
@@ -32,6 +30,7 @@ const revision=computed(()=>state.version+(state.locked?0:1))
 const status=computed(()=>state.locked?'已发布':state.approved?'待发布':'复核中')
 const stepLabel=computed(()=>state.locked?'新建更正稿':pending.value.length?'继续复核':state.approved?'发布反馈':'确认整稿')
 const sideTitle=computed(()=>page.value==='student'?'学习反馈':nav.find(x=>x.key===page.value).name)
+const previewStudent=computed(()=>page.value==='review'?selectedRow.value.student:student.value)
 const currentResults=computed(()=>state.published?.filter(r=>r.student===student.value).map(({id,q,k,max,blank,score,advice,value,standard,process,cause,publicBasis})=>({id,q,k,max,blank,score,advice,value,standard,process,cause,publicBasis})))
 const modal=ref(''),dialog=ref(),notification=ref(''),form=reactive({}),error=ref('')
 const head=ref()
@@ -158,28 +157,37 @@ const traceSteps=[
 ]
 </script>
 <template>
-<header class="topbar">
- <div class="wrap top">
-   <button class="brand" @click="navigate(page==='student'?'student':'home')" aria-label="知序首页">
-    <span class="logo"><Layers :size="24" :stroke-width="2.3"/></span>知序
+<div class="workbook" :class="{'student-mode':page==='student'}">
+ <aside class="rail">
+  <button class="brand" @click="navigate(page==='student'?'student':'home')" aria-label="知序首页">
+   <LibraryBig :size="29" :stroke-width="2.5"/>知序
+  </button>
+  <nav v-if="page!=='student'" aria-label="教师页面">
+   <small class="rail-label">教学空间</small>
+   <button v-for="n in nav" :key="n.key" :class="{chosen:page===n.key}" :aria-current="page===n.key?'page':undefined" @click="goto(n.key)">
+    <component :is="n.icon"/>{{n.short}}<span v-if="n.key==='review'&&pending.length" class="counter">{{pending.length}}</span>
    </button>
-   <nav v-if="page!=='student'" aria-label="教师页面">
-    <button v-for="n in nav" :key="n.key" :class="{chosen:page===n.key}" :aria-current="page===n.key?'page':undefined" @click="goto(n.key)">
-      <component :is="n.icon" :size="18"/>{{n.short}}<span v-if="n.key==='review'&&pending.length" class="counter">{{pending.length}}</span>
-    </button>
-   </nav>
-   <div class="student-nav" v-else><GraduationCap :size="20"/>学生端</div>
-   <div class="tools">
-     <button class="switch" @click="page==='student'?navigate(lastTeacher):studentView(student)"><ArrowLeftRight :size="16"/>{{page==='student'?'教师视角':'学生视角'}}<span v-if="page!=='student'" class="switch-id">{{student}}</span></button>
-     <button class="ic help" aria-label="体验指南" @click="open('help')"><CircleHelp :size="19"/></button>
-     <span class="divider"></span>
-     <div class="profile">
+  </nav>
+  <div v-if="page!=='student'" class="rail-group">
+   <small class="rail-label">作业记录</small>
+   <button @click="open('trace')"><Workflow/>分析轨迹</button>
+   <button @click="open('history')"><History/>修订记录</button>
+  </div>
+  <div v-else class="rail-group identities">
+   <small class="rail-label">演示身份</small>
+   <button v-for="s in students" :key="s" :aria-pressed="student===s" :class="{chosen:student===s}" @click="studentView(s)">
+    <GraduationCap/>学生 {{s}}
+   </button>
+  </div>
+  <div class="rail-foot">
+   <button class="help" @click="open('help')"><CircleHelp/>使用说明</button>
+   <div class="profile">
       <button class="me" aria-label="身份与演示设置" :aria-expanded="menu" @click="menu=!menu">
        <span class="avatar" :class="{student:page==='student'}">{{page==='student'?student.slice(1):'林'}}</span>
        <b>{{page==='student'?student:'林老师'}}</b><ChevronDown :size="15"/>
       </button>
       <Transition name="float"><div class="pop" v-if="menu">
-       <small>模拟身份</small>
+       <small>演示身份</small>
        <button @click="navigate(lastTeacher)"><UserRound/>林老师 · 教师<Check v-if="page!=='student'"/></button>
        <button v-for="s in students" :key="s" @click="studentView(s)"><GraduationCap/>{{s}} · 学生<Check v-if="page==='student'&&student===s"/></button>
        <hr/><button @click="open('help')"><CircleHelp/>体验指南</button>
@@ -187,98 +195,109 @@ const traceSteps=[
        <button @click="open('reset')"><RotateCcw/>恢复演示数据</button>
       </div></Transition>
      </div>
-   </div>
- </div>
-</header>
-<main class="wrap" ref="head" tabindex="-1">
- <Transition name="page" mode="out-in">
- <div :key="page" class="screen">
-  <div class="pagehead" v-if="page!=='student'">
-   <div class="inline title"><h1>{{sideTitle}}</h1>
-    <span class="demo" v-if="page==='home'"><i></i>模拟数据</span>
-    <span v-else class="assignment">描述统计 <i></i> C01 班<span v-if="page==='board'"> <i></i> 第 {{revision}} 版{{state.locked?'已发布':'草稿'}}</span></span>
-   </div>
-   <div class="inline actions">
-    <template v-if="page==='home'">
-     <button class="btn outline" @click="open('trace')"><Workflow/>分析轨迹</button>
-    </template>
-    <button class="btn outline" v-if="page!=='home'" @click="open('history')"><History/>修订记录</button>
-    <button class="btn primary" v-if="page==='board'" @click="nextAction">
-     <Send v-if="state.approved&&!state.locked"/>{{stepLabel}}<ArrowRight v-if="!state.approved||state.locked"/>
-    </button>
-    <span class="chip soft" v-if="page==='review'">第 {{revision}} 版 · {{status}}</span>
-   </div>
   </div>
-  <template v-if="page==='home'">
-   <div class="home-grid">
-    <section class="panel hero">
-      <Artwork/>
-      <div class="heroinfo">
-       <div class="inline course"><BookOpen :size="17"/>统计学基础<span class="dot"></span>C01 班<span class="dot"></span>作业 01</div>
-       <div class="inline hero-title"><h2>描述统计</h2><span class="chip soft"><i></i>{{status}}</span></div>
-       <div class="hero-metrics">
-        <div><span>已提交学生</span><strong>3<small>/ 3 人</small></strong></div>
-        <div><span>已答评分点</span><strong>{{stat.answered}}<small>/ {{stat.points}} 点</small></strong></div>
-        <div><span>班级总分</span><strong :key="stat.total">{{stat.total}}<small>/ {{stat.max}} 分</small></strong></div>
-       </div>
-      </div>
-    </section>
-    <section class="panel progress-card">
-      <div class="spread"><h2>复核进度</h2><span class="sub">第 {{revision}} 版{{state.locked?'':'草稿'}}</span></div>
-      <div class="progress">
-        <Ring :size="105" thin :slices="[{value:confirmed,color:'#315ffa'},{value:pending.length,color:'#e9edfa'}]"><b>{{Math.round(confirmed/12*100)}}<small>%</small></b></Ring>
-        <div class="legend">
-          <div><i class="spot"></i>已确认 <strong>{{confirmed}} <small>项</small></strong></div>
-          <div><i class="spot gray"></i>待复核 <strong>{{pending.length}} <small>项</small></strong></div>
-        </div>
-      </div>
-      <button class="btn primary wide" @click="nextAction">{{stepLabel}}<ArrowRight/></button>
-    </section>
-    <section class="panel pending">
-     <div class="spread blockhead">
-      <div class="inline"><h2>待复核项</h2><span class="count">{{pending.length}}</span></div>
-      <button class="link" @click="review(undefined,'all')">全部评分点<ChevronRight/></button>
-     </div>
-     <div v-for="row in priority" :key="row.id" class="task">
-       <div class="qicon" :class="'icon'+row.k"><span>{{row.q}}</span></div>
-       <div class="task-body">
-        <div class="inline"><h3>{{row.cause|| (row.changed?'修订后待确认':'错因待确认')}}</h3>
-         <span class="source" :class="{violet:row.k==='K2'}">{{row.changed?'教师修订':row.k==='K2'?'模型建议':'规则命中'}}</span>
-        </div>
-        <p>学生 {{row.student}}<span>/</span>{{label(row.q)}}<span>/</span>{{concepts[row.k]}}</p>
-       </div>
-       <span class="pts"><b>{{row.score}}</b> / {{row.max}} 分</span>
-       <button class="btn light" @click="review(row.id)">复核<ChevronRight/></button>
-     </div>
-     <div v-if="!priority.length" class="empty done"><CircleCheck :size="26"/><b>{{pending.length?'需要逐项处理的作答已确认':'全部评分点已确认'}}</b><span>{{state.locked?'学生可以查看已发布的反馈':'请检查复核进度，继续下一步'}}</span></div>
-     <button class="task-foot" v-if="normalRows.length" @click="open('bulk')"><ListChecks/>另有 {{normalRows.length}} 项可批量确认 <ChevronRight/></button>
-     <button v-else class="task-foot" @click="open('history')"><History/>{{state.history.length?'查看 '+state.history.length+' 条修订记录':'查看修订记录'}}<ChevronRight/></button>
-    </section>
-    <section class="panel knowledge-card">
-     <div class="spread blockhead"><h2>知识点表现</h2><button class="link" @click="board()">查看看板<ChevronRight/></button></div>
-     <StatsBars :rows="state.rows" @open="board"/>
-    </section>
+ </aside>
+ <div class="workspace">
+  <header class="context">
+   <div class="crumbs"><span>统计学基础</span><ChevronRight/>C01 班<ChevronRight/>作业 01<span v-if="page==='board'||page==='review'"> · 描述统计</span></div>
+   <div class="tools">
+    <span class="demo">模拟数据</span>
+    <button class="switch" @click="page==='student'?navigate(lastTeacher):studentView(previewStudent)">
+     <ArrowLeftRight :size="16"/>{{page==='student'?'教师视角':previewStudent+' 学生视角'}}
+    </button>
    </div>
-   <section class="panel roster">
-    <div class="spread blockhead"><h2>学生概览</h2><span class="sub">共 3 人</span></div>
-    <div class="student-row rowhead"><span>学生</span><span>第 {{revision}} 版{{state.locked?'得分':'草稿分'}}</span><span>已答评分点</span><span>待复核</span><span>操作</span></div>
-    <div v-for="s in students" :key="s" class="student-row">
-      <b><span class="avsmall"><UserRound :size="15"/></span>{{s}}</b>
-      <span>{{summary(state.rows.filter(x=>x.student===s)).total}} / 10 分</span>
-      <span>{{summary(state.rows.filter(x=>x.student===s)).answered}} / 4 点</span>
-      <span>{{pending.filter(x=>x.student===s).length}} 项</span>
-      <button v-if="state.published" class="link" @click="studentView(s)">第 {{state.version}} 版反馈 <ArrowUpRight/></button><span v-else class="sub">尚未发布</span>
-    </div>
-   </section>
-  </template>
+  </header>
+  <main ref="head" tabindex="-1">
+   <Transition name="page" mode="out-in">
+    <div :key="page" class="screen" :class="page">
+     <div class="pagehead" v-if="page!=='student'">
+      <div>
+       <div class="title">
+        <h1>{{page==='home'?'描述统计':sideTitle}}</h1>
+        <span class="edition">第 {{revision}} 版{{state.locked?'已发布':state.approved?'待发布':'草稿'}}</span>
+       </div>
+       <div v-if="page==='home'" class="summary">
+        <span>{{students.length}} 人提交</span><span>已答 {{stat.answered}} / {{stat.points}} 项</span><span>班级总分 {{stat.total}} / {{stat.max}}</span>
+       </div>
+       <div class="summary" v-else-if="page==='board'">
+        <span>班级总分 {{stat.total}} / {{stat.max}}</span><span>已答得分率 {{percent(stat.rate)}}（{{stat.total}}/{{stat.answeredMax}}）</span>
+       </div>
+      </div>
+      <div class="actions">
+       <button class="btn primary" v-if="page!=='review'" @click="nextAction">
+        <Send v-if="state.approved&&!state.locked"/>{{stepLabel}}<ArrowRight v-if="!state.approved||state.locked"/>
+       </button>
+       <button v-if="page==='review'" class="btn outline" @click="open('history')"><History/>修订记录</button>
+      </div>
+     </div>
+     <div v-if="page==='home'" class="spreadsheet">
+      <div class="main-col">
+       <section class="inbox">
+        <div class="spread section-head">
+         <h2>待复核作答<span class="total">{{pending.length}}</span></h2>
+         <button class="link" @click="review(undefined,'all')">全部评分项<ArrowRight/></button>
+        </div>
+        <button v-for="row in priority" :key="row.id" class="task" @click="review(row.id)">
+         <span class="task-info">
+          <span class="byline"><b>{{row.student}}</b><span>{{label(row.q)}}</span><span>{{concepts[row.k]}}</span></span>
+          <span class="original" v-if="row.process">“{{row.process}}”</span>
+          <span class="original" v-else>{{row.blank?'未作答':'作答 '+row.value}}</span>
+          <span class="annotation"><CornerDownRight :size="15"/>{{row.changed?'教师修订':row.k==='K2'?'模型建议':'规则判定'}}<i></i>{{row.cause||(row.changed?'修改后待确认':'无法归因')}}</span>
+         </span>
+         <span class="review-link"><span class="points"><b>{{row.score}}</b> / {{row.max}} 分</span><span class="proceed">复核 <ArrowRight :size="16"/></span></span>
+        </button>
+        <div v-if="!priority.length" class="empty"><CircleCheck :size="24"/><b>{{pending.length?'需逐项复核的作答已确认':'全部评分项已确认'}}</b></div>
+        <button class="task-foot link" v-if="normalRows.length" @click="open('bulk')"><ListChecks/>批量确认其余 {{normalRows.length}} 项 <ChevronRight/></button>
+       </section>
+       <section class="roster">
+        <div class="spread section-head">
+         <h2>学生成绩册</h2>
+         <span class="sub">{{state.published?'学生可见第 '+state.version+' 版':'尚未发布'}}</span>
+        </div>
+        <div class="student-row rowhead"><span>学生</span><span>{{state.locked?'已发布得分':'草稿得分'}}</span><span>已答项</span><span>待复核</span><span>个人反馈</span></div>
+        <div v-for="s in students" :key="s" class="student-row">
+         <b>{{s}}</b>
+         <span>{{summary(state.rows.filter(x=>x.student===s)).total}} <small>/ 10</small></span>
+         <span>{{summary(state.rows.filter(x=>x.student===s)).answered}} <small>/ {{points.length}}</small></span>
+         <span>{{pending.filter(x=>x.student===s).length}} 项</span>
+         <button v-if="state.published" class="link" @click="studentView(s)">查看<ArrowUpRight/></button><span v-else class="sub">未发布</span>
+        </div>
+       </section>
+      </div>
+      <aside class="margin-col">
+       <section class="progress-card">
+        <div class="spread section-head"><h2>复核进度</h2><span class="progress-value">{{confirmed}} <small>/ {{stat.points}}</small></span></div>
+        <div class="mini-grid">
+         <div class="mini-line labels"><span></span><span v-for="p in points" :key="p">{{p}}</span></div>
+         <div class="mini-line" v-for="s in students" :key="s">
+          <span>{{s}}</span>
+          <button v-for="r in state.rows.filter(x=>x.student===s)" :key="r.id" :class="{ok:r.ok}"
+           :aria-label="s+' '+label(r.q)+(r.ok?' 已确认':' 待复核')" :title="s+' '+label(r.q)+(r.ok?' 已确认':' 待复核')" @click="review(r.id)">
+           <component :is="r.ok?Check:PencilLine" :size="16"/>
+          </button>
+         </div>
+        </div>
+        <div class="legend"><span><i></i>待复核 {{pending.length}}</span><span><i></i>已确认 {{confirmed}}</span></div>
+       </section>
+       <section class="knowledge-card">
+        <div class="spread section-head"><h2>知识点表现</h2><button class="link" @click="board()">看板<ArrowUpRight/></button></div>
+        <StatsBars :rows="state.rows" @open="board"/>
+       </section>
+       <div class="quick-records">
+        <button class="link" @click="open('trace')"><Workflow/>分析轨迹</button>
+        <button class="link" @click="open('history')"><History/>修订记录</button>
+       </div>
+      </aside>
+     </div>
   <Board v-if="page==='board'" :rows="state.rows" v-model:kind="kind" @review="review"/>
   <Review v-if="page==='review'" :state="state" :row="selectedRow" :pending="pending" :normalRows="normalRows" v-model:filter="filter"
     @choose="selected=$event" @edit="changeScore" @bulk="open('bulk')" @accept="accept" @next="nextAction" @first="review()" @trace="open('trace')"/>
-  <Student v-if="page==='student'" :key="student+'-'+state.version" :student="student" :rows="currentResults" :version="state.version" @pick="studentView"/>
-  <footer><span>知序 · 智能学情分析</span><span>模拟演示数据　仅用于学习反馈</span></footer>
+  <Student v-if="page==='student'" :key="student+'-'+state.version" :student="student" :rows="currentResults" :version="state.version"/>
+    </div>
+   </Transition>
+  </main>
  </div>
- </Transition>
-</main>
+</div>
 <dialog ref="dialog" class="dialog" :class="{tall:modal==='edit'}" aria-labelledby="dialogtitle" @cancel.prevent="close" @click.self="close">
  <div v-if="modal" class="dialog-body">
   <div class="spread"><h2 id="dialogtitle">{{dialogInfo[0]}}</h2><button class="ic" @click="close" aria-label="关闭"><X/></button></div>
