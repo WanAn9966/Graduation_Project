@@ -61,7 +61,19 @@ def freeze_replay(batch: ValidBatch, policy, plan: dict, versions: dict) -> None
     versions.update(plan="full-v3", replay=library.version, verifier=VERIFY_VERSION, controller="bounded-v1")
 
 
-def replay_plan(job, batch, policy) -> RunPlan:
+def _check_scripts(scripts, batch, run):
+    if not isinstance(scripts, dict) or not scripts.keys() <= {_material(batch, k) for k in run.eligible}:
+        raise ImportFault("模拟响应超出冻结范围")
+    for replies in scripts.values():
+        if not isinstance(replies, list) or not 1 <= len(replies) <= run.point_limit:
+            raise ImportFault("回放轮次与计划不一致")
+        try:
+            ReplayGateway(replies)
+        except ToolDenied:
+            raise ImportFault("模拟响应含有控制信息") from None
+
+
+def replay_plan(job, batch, policy, *, historical: bool = False) -> RunPlan:
     data = job.plan.get("replay")
     if (policy is None or not isinstance(data, dict) or _digest(data) != job.plan.get("replay_digest")
             or job.total != len(batch.answers) or job.plan.get("total") != job.total
@@ -71,13 +83,25 @@ def replay_plan(job, batch, policy) -> RunPlan:
             or job.versions.get("controller") != "bounded-v1"
             or job.versions.get("replay") != "statistics-replay-v1"):
         raise ImportFault("回放计划或版本不一致")
-    run = plan_run(batch, policy)
+    if historical:
+        # A later change to the privacy filter cannot invalidate a completed decision.
+        keys = data.get("eligible")
+        if not isinstance(keys, list) or not all(
+            isinstance(key, list) and len(key) == 2 and all(isinstance(v, str) for v in key)
+            for key in keys
+        ):
+            raise ImportFault("冻结评分点格式不一致")
+        eligible = {tuple(key) for key in keys}
+        run = RunPlan(tuple(batch.answers), tuple(k for k in batch.answers if k in eligible))
+    else:
+        run = plan_run(batch, policy)
     if (data.get("order") != [list(k) for k in run.order]
             or data.get("eligible") != [list(k) for k in run.eligible]
             or any(job.plan.get(k) != v for k, v in asdict(run).items() if k not in ("order", "eligible"))
             or job.plan.get("model_calls") != min(run.request_limit, len(run.eligible) * run.point_limit)
             or job.plan.get("eligible_points") != len(run.eligible)):
         raise ImportFault("回放顺序或预算不一致")
+    _check_scripts(data.get("scripts"), batch, run)
     return run
 
 

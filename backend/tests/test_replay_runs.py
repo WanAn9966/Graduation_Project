@@ -64,6 +64,46 @@ def test_replay_preserves_all_marks_and_history_never_calls_gateway(
     assert "raw_response" not in str(replay)
 
 
+def test_historical_eligibility_is_frozen_but_pending_jobs_recheck_permission(
+        teacher, packet_data, db_engine, monkeypatch):
+    from app.agent import controller
+
+    command, rid = enqueue(teacher, packet_data)
+    execute(db_engine, rid)
+    before = detail(teacher, rid)
+    new = post(teacher, "/api/runs", command | {"request_id": "second"}).json()
+    monkeypatch.setattr(controller, "_restricted", lambda *_: True)
+    assert detail(teacher, rid) == before
+    pending = int(new["run_id"])
+    execute(db_engine, pending)
+    assert_failed(teacher, db_engine, pending, "snapshot_invalid")
+
+
+@pytest.mark.parametrize("invalid", [[], None, [{"expected": "private"}], [{}, {}, {}]])
+def test_tampered_private_replay_material_does_not_stop_the_queue(teacher, packet_data, db_engine, invalid):
+    from app.agent.diagnosis import _digest
+    from psycopg.types.json import Jsonb
+
+    command, rid = enqueue(teacher, packet_data)
+    second = int(submit(teacher, command["snap_id"], "next")["run_id"])
+    with db_engine.begin() as db:
+        plan = db.scalar(text("SELECT plan FROM analysis_run WHERE run_id=:rid"), {"rid": rid})
+        scripts = plan["replay"]["scripts"]
+        if invalid == []:
+            plan["replay"]["scripts"] = []
+        else:
+            scripts[next(iter(scripts))] = invalid
+        plan["replay_digest"] = _digest(plan["replay"])
+        db.execute(text("UPDATE analysis_run SET plan=:plan WHERE run_id=:rid"),
+                   dict(plan=Jsonb(plan), rid=rid))
+    with worker.worker_session(db_engine) as db:
+        for job in (rid, second):
+            assert worker.claim(db) == job
+            worker.execute(db, job)
+    assert_failed(teacher, db_engine, rid, "snapshot_invalid")
+    assert detail(teacher, second)["state"] == "succeeded"
+
+
 @pytest.mark.parametrize("process,stop,calls,checks", [
     ("我没有用“把三个数相加再除以 3”，最后猜了 5。", "model_withdrew", 2, 1),
     ("我想了很久才填了 5。", "replay_unavailable", 0, 0),

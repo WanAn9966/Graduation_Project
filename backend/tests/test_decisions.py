@@ -135,6 +135,36 @@ def test_planned_eligibility_matches_privacy_check_before_transport(m01, packet,
     assert plan.eligible == ((("B01", "Q2"),) if eligible else ())
 
 
+@pytest.mark.parametrize("prefix", [
+    "X2026001，", "Ｘ２０２６００１，", "X\u200b2026001，", "T7701，", "138-1234-5678，",
+    "X2026001 5，", "T7701-",
+])
+def test_bound_identifiers_and_formatted_phone_block_transport(m01, packet, prefix):
+    from app.domain.imports import validate
+
+    m01.roster[0] = m01.submitted[0].student_code = packet.submissions[0].student_code = "X2026001"
+    m01.submitted[1].sub_id = packet.submissions[1].sub_id = "T7701"
+    packet.submissions[0].answers[1].process = prefix + COMPARE["quote"]
+    batch = validate(m01, packet)
+    plan = plan_run(batch, load_policy())
+    gateway = ReplayGateway([COMPARE, PROPOSE])
+    result = decide(point(batch), gateway, Budget(plan))
+    assert (plan.eligible, result.stop, gateway.calls) == ((), "not_authorized", 0)
+
+
+def test_short_identifiers_preserve_answer_and_quote_offsets(m01, packet):
+    from app.domain.imports import validate
+
+    m01.roster[0] = m01.submitted[0].student_code = packet.submissions[0].student_code = "3"
+    m01.submitted[1].sub_id = packet.submissions[1].sub_id = "new"
+    packet.submissions[0].answers[1].process = "我用了" + COMPARE["quote"]
+    batch = validate(m01, packet)
+    plan = plan_run(batch, load_policy())
+    result = decide(point(batch), ReplayGateway([COMPARE, PROPOSE]), Budget(plan))
+    assert result.stop == "accepted"
+    assert result.candidate.evidence.start == 3
+
+
 def test_permission_loss_after_first_request_discards_answer(batch):
     allowed = True
 

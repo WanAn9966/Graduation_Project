@@ -2,6 +2,7 @@
 
 import re
 import time
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -36,11 +37,12 @@ def plan_run(batch: ValidBatch, policy: Policy) -> RunPlan:
         raise ToolDenied("policy_unavailable")
     # Snapshot order survives shuffled submission packets and is shared across strategies.
     methods = {m.ref for m in policy.methods}
+    identifiers = _identifiers(code for pair in batch.students.items() for code in pair)
     eligible = tuple(key for key, answer in batch.answers.items()
                      if answer.status == "answered" and answer.process is not None
                      and answer.value_num != batch.points[key[1]].standard
                      and any(ref in methods for ref, _ in batch.points[key[1]].methods)
-                     and not _restricted(batch.points[key[1]].prompt, answer))
+                     and not _restricted(batch.points[key[1]].prompt, answer, identifiers))
     return RunPlan(tuple(batch.answers), eligible)
 
 
@@ -51,6 +53,7 @@ class Budget:
                  clock: Callable[[], float] = time.monotonic,
                  authorized: Callable[[], bool] = lambda: True):
         self.plan = plan
+        self.eligible = frozenset(plan.eligible)
         self.used = used
         self.clock = clock
         self.authorized = authorized
@@ -79,9 +82,29 @@ class Budget:
 _PRIVATE = re.compile(r"姓名|学号|身份证|手机号|电话号码|邮箱|我是|我叫|studentid|[sb]\d{2,}|@|\d{11}", re.I)
 
 
-def _restricted(prompt: str, answer: Response) -> bool:
-    return any(len(text) > 2000 or _PRIVATE.search("".join(text.split()))
-               for text in (prompt, answer.process, answer.raw_value))
+def _screening_text(text: str) -> str:
+    normalized = unicodedata.normalize("NFKC", text).casefold()
+    return "".join(c for c in normalized if unicodedata.category(c) != "Cf")
+
+
+def _identifiers(codes) -> set[str]:
+    # Short answer values and ordinary words are not distinctive identifiers.
+    normalized = map(_screening_text, codes)
+    return {code for code in normalized if len(code) >= 4 and any(c.isdigit() for c in code)}
+
+
+def _restricted(prompt: str, answer: Response, identifiers: set[str]) -> bool:
+    for text in (prompt, answer.process, answer.raw_value):
+        if len(text) > 2000:
+            return True
+        screened = _screening_text(text)
+        compact = "".join(screened.split())
+        if _PRIVATE.search(compact.replace("-", "")):
+            return True
+        if any(token.strip("-_") in identifiers for variant in (screened, compact)
+               for token in re.findall(r"[a-z0-9_-]+", variant)):
+            return True
+    return False
 
 
 def _request(ctx, gateway, budget, deadline, prior, events, view):
@@ -132,7 +155,9 @@ def decide(ctx: PointContext, gateway: ReplayGateway | None, budget: Budget) -> 
         return events.finish("model_off")
     if not any(ref == method.ref for ref, _ in ctx.point.methods for method in ctx.policy.methods):
         return events.finish("no_methods")
-    if ctx.allow_method is not True or _restricted(ctx.point.prompt, ctx.answer):
+    key = (ctx.scope.sub_id, ctx.scope.point_id)
+    if (ctx.allow_method is not True or (budget.plan.order and key not in budget.eligible)
+            or _restricted(ctx.point.prompt, ctx.answer, _identifiers((ctx.scope.sub_id,)))):
         return events.finish("not_authorized")
     if budget.plan.method_limit < 1:
         return events.finish("budget_exhausted")
