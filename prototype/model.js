@@ -29,7 +29,7 @@ export function original(s,a){
     right?'数值与参考答案一致，得满分。':'作答 '+a.raw_value+'，与参考值 '+p.standard+' 不符，按数值匹配规则计 0 分。'
   return {id:student+'-'+q,q,student,k:p.concept_id,blank,max,value:a.raw_value,process:a.process,
     standard:p.standard,original:score,score,cause,initialCause:cause,advice:right?'计算准确，继续保持。':advice[q],
-    publicBasis,ok:blank||right,changed:false}
+    publicBasis,ok:blank||right,changed:false,everAdjusted:false}
 }
 
 const copyRows=rows=>rows.map(r=>({...r}))
@@ -50,7 +50,7 @@ export function summary(rows){
 }
 export const percent=n=>n===null?'证据不足':n.toFixed(1)+'%'
 export const label=q=>q.replace('Q','第 ').replace('3a','3（1）').replace('3b','3（2）')+' 题'
-export const normal=r=>!r.changed && (r.blank||r.score===r.max)
+export const normal=r=>!r.changed && !r.everAdjusted && (r.blank||r.score===r.max)
 export function edit(s,id,f,reason){
   const r=s.rows.find(x=>x.id===id)
   if(s.locked || !r)throw Error('请先创建更正稿')
@@ -64,7 +64,7 @@ export function edit(s,id,f,reason){
   s.rev++
   s.approved=false
   s.history.unshift({id,time:new Date().toLocaleString('zh-CN',{hour12:false}),rev:s.rev,version:s.version+1,reason:reason.trim(),before:{...r},after:patch,keys})
-  Object.assign(r,patch,{ok:false,changed:true})
+  Object.assign(r,patch,{ok:false,changed:true,everAdjusted:r.everAdjusted||keys.includes('score')})
 }
 export function confirmOne(s,id){
   if(s.locked)throw Error('已发布版本只读')

@@ -99,7 +99,7 @@ onBeforeUnmount(()=>{
   <div class="queue" ref="queue">
    <button v-for="r of list" :key="r.id" class="person" :class="{'is-active':current.id===r.id}" @click="pick(r)" :aria-pressed="current.id===r.id">
     <span class="avatar" :class="'h'+(personMap.get(r.student).n%5)">{{personMap.get(r.student).name[0]}}</span>
-    <span class="who"><b>{{personMap.get(r.student).name}}</b><small>{{buffers[r.id]?'未保存修改':r.blank?'本项未答':r.cause||(r.score===r.max?'回答正确':'无法归因')}}</small></span>
+    <span class="who"><b>{{personMap.get(r.student).name}}</b><small>{{buffers[r.id]?'未保存修改':r.everAdjusted?'曾改分 · '+r.score+' / '+r.max:r.blank?'本项未答':r.cause||(r.score===r.max?'回答正确':'无法归因')}}</small></span>
     <span class="tail">{{r.student}} · {{r.q}}<span v-if="!r.ok"></span><Check v-else/></span>
    </button>
    <p class="quiet" v-if="!list.length">当前列表为空</p>

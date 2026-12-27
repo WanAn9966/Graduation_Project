@@ -1,0 +1,288 @@
+{
+  "work_id": "W01",
+  "manifest_id": "M01",
+  "rule_version": "numeric-v1",
+  "check_level": "independent",
+  "unsubmitted": 0,
+  "students": {
+    "B01": "S01",
+    "B02": "S02",
+    "B03": "S03"
+  },
+  "marks": [
+    {
+      "sub_id": "B01",
+      "point_id": "Q1",
+      "score": "2",
+      "basis": "数值与标准值相等，按本项满分计。"
+    },
+    {
+      "sub_id": "B01",
+      "point_id": "Q2",
+      "score": "0",
+      "basis": "已作答，数值与标准值不相等，按本项零分计。"
+    },
+    {
+      "sub_id": "B01",
+      "point_id": "Q3a",
+      "score": "3",
+      "basis": "数值与标准值相等，按本项满分计。"
+    },
+    {
+      "sub_id": "B01",
+      "point_id": "Q3b",
+      "score": "3",
+      "basis": "数值与标准值相等，按本项满分计。"
+    },
+    {
+      "sub_id": "B02",
+      "point_id": "Q1",
+      "score": "0",
+      "basis": "已作答，数值与标准值不相等，按本项零分计。"
+    },
+    {
+      "sub_id": "B02",
+      "point_id": "Q2",
+      "score": "2",
+      "basis": "数值与标准值相等，按本项满分计。"
+    },
+    {
+      "sub_id": "B02",
+      "point_id": "Q3a",
+      "score": "3",
+      "basis": "数值与标准值相等，按本项满分计。"
+    },
+    {
+      "sub_id": "B02",
+      "point_id": "Q3b",
+      "score": "0",
+      "basis": "未作答，计零分，不进入已答得分率分母。"
+    },
+    {
+      "sub_id": "B03",
+      "point_id": "Q1",
+      "score": "0",
+      "basis": "未作答，计零分，不进入已答得分率分母。"
+    },
+    {
+      "sub_id": "B03",
+      "point_id": "Q2",
+      "score": "2",
+      "basis": "数值与标准值相等，按本项满分计。"
+    },
+    {
+      "sub_id": "B03",
+      "point_id": "Q3a",
+      "score": "0",
+      "basis": "未作答，计零分，不进入已答得分率分母。"
+    },
+    {
+      "sub_id": "B03",
+      "point_id": "Q3b",
+      "score": "3",
+      "basis": "数值与标准值相等，按本项满分计。"
+    }
+  ],
+  "report": {
+    "earned": "18",
+    "max_score": "30",
+    "answered_max": "22",
+    "lost": "4",
+    "blank_max": "8",
+    "people_coverage": [
+      3,
+      3
+    ],
+    "point_coverage": [
+      9,
+      12
+    ],
+    "rate": "81.8",
+    "by_concept": {
+      "K1": {
+        "earned": "8",
+        "max_score": "15",
+        "answered_max": "10",
+        "lost": "2",
+        "blank_max": "5",
+        "people_coverage": [
+          2,
+          3
+        ],
+        "point_coverage": [
+          4,
+          6
+        ],
+        "rate": "80.0"
+      },
+      "K2": {
+        "earned": "10",
+        "max_score": "15",
+        "answered_max": "12",
+        "lost": "2",
+        "blank_max": "3",
+        "people_coverage": [
+          3,
+          3
+        ],
+        "point_coverage": [
+          5,
+          6
+        ],
+        "rate": "83.3"
+      }
+    },
+    "by_student": {
+      "B01": {
+        "earned": "8",
+        "max_score": "10",
+        "answered_max": "10",
+        "lost": "2",
+        "blank_max": "0",
+        "people_coverage": [
+          1,
+          1
+        ],
+        "point_coverage": [
+          4,
+          4
+        ],
+        "rate": "80.0",
+        "by_concept": {
+          "K1": {
+            "earned": "5",
+            "max_score": "5",
+            "answered_max": "5",
+            "lost": "0",
+            "blank_max": "0",
+            "people_coverage": [
+              1,
+              1
+            ],
+            "point_coverage": [
+              2,
+              2
+            ],
+            "rate": "100.0"
+          },
+          "K2": {
+            "earned": "3",
+            "max_score": "5",
+            "answered_max": "5",
+            "lost": "2",
+            "blank_max": "0",
+            "people_coverage": [
+              1,
+              1
+            ],
+            "point_coverage": [
+              2,
+              2
+            ],
+            "rate": "60.0"
+          }
+        }
+      },
+      "B02": {
+        "earned": "5",
+        "max_score": "10",
+        "answered_max": "7",
+        "lost": "2",
+        "blank_max": "3",
+        "people_coverage": [
+          1,
+          1
+        ],
+        "point_coverage": [
+          3,
+          4
+        ],
+        "rate": "71.4",
+        "by_concept": {
+          "K1": {
+            "earned": "3",
+            "max_score": "5",
+            "answered_max": "5",
+            "lost": "2",
+            "blank_max": "0",
+            "people_coverage": [
+              1,
+              1
+            ],
+            "point_coverage": [
+              2,
+              2
+            ],
+            "rate": "60.0"
+          },
+          "K2": {
+            "earned": "2",
+            "max_score": "5",
+            "answered_max": "2",
+            "lost": "0",
+            "blank_max": "3",
+            "people_coverage": [
+              1,
+              1
+            ],
+            "point_coverage": [
+              1,
+              2
+            ],
+            "rate": "100.0"
+          }
+        }
+      },
+      "B03": {
+        "earned": "5",
+        "max_score": "10",
+        "answered_max": "5",
+        "lost": "0",
+        "blank_max": "5",
+        "people_coverage": [
+          1,
+          1
+        ],
+        "point_coverage": [
+          2,
+          4
+        ],
+        "rate": "100.0",
+        "by_concept": {
+          "K1": {
+            "earned": "0",
+            "max_score": "5",
+            "answered_max": "0",
+            "lost": "0",
+            "blank_max": "5",
+            "people_coverage": [
+              0,
+              1
+            ],
+            "point_coverage": [
+              0,
+              2
+            ],
+            "rate": null
+          },
+          "K2": {
+            "earned": "5",
+            "max_score": "5",
+            "answered_max": "5",
+            "lost": "0",
+            "blank_max": "0",
+            "people_coverage": [
+              1,
+              1
+            ],
+            "point_coverage": [
+              2,
+              2
+            ],
+            "rate": "100.0"
+          }
+        }
+      }
+    }
+  }
+}
