@@ -58,7 +58,10 @@ function route(){
   return
  }
  if(next.key==='student'&&page.value!=='student')lastTeacher.value=page.value
- if(next.key==='student')notification.value=''
+ if(next.key!==page.value){
+  clearTimeout(toastTimer)
+  notification.value=''
+ }
  page.value=next.key
  menu.value=false
  document.title=next.name+' · 知序'
