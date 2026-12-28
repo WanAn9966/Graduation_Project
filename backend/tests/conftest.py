@@ -48,6 +48,7 @@ def migration_config():
                     time.sleep(0.4)
             config = Config(str(BACKEND / "alembic.ini"))
             config.attributes["engine"] = engine
+            config.attributes["container"] = container
             yield config
         finally:
             engine.dispose()

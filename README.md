@@ -26,6 +26,10 @@ $sample = "docs/superpowers/specs/examples/descriptive-statistics"
 - [确定性判分](backend/app/domain/scoring.py) 只按标准值判分。[统计与核验](backend/app/domain/report.py) 区分分数、分母、覆盖与未答。测试预期文件不参与业务计算。
 - [M01 实际运行结果](output/verification/M01-initial-report.json) 包含 12 条初判及两级统计。按提交号 B01–B03 定位个人，再用 students 映射学生代号。rate 是保留一位小数的百分比字符串，分母为零时为 null。输出仅供本地教师侧核验，不能直接用作学生 API。
 
+## 独立部署与恢复
+
+[T13 部署手册](ops/DEPLOY.md)包括 Compose 空卷引导、同一发布版重启、封闭网络启动和异库恢复。[A01–A09 验收矩阵与记录](ops/ACCEPTANCE.md)列出复现命令及实测结果。
+
 ## 启动作业服务
 
 在仓库根目录用 PowerShell 配置上面的虚拟环境。需要 Docker 引擎和 PostgreSQL 16 镜像。开发库仅监听本机，以下示例使用 55432 端口。本地演练使用合成数据。授权前模型保持关闭或使用受限离线回放。

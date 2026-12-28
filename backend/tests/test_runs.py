@@ -255,6 +255,11 @@ def test_invalid_results_leave_no_marks(teacher, snap, db_engine, monkeypatch, f
             worker.execute(db, other)
             assert detail(teacher, other)["state"] == "succeeded"
     assert_failed(teacher, db_engine, rid, "storage_error" if fault == "write" else "score_invalid")
+    if fault == "max":
+        response = post(teacher, "/api/works/W01/drafts", {"run_id": str(rid), "request_id": "invalid-mark"})
+        assert response.status_code == 409
+        with db_engine.connect() as db:
+            assert db.scalar(text("SELECT count(*) FROM draft WHERE run_id=:rid"), {"rid": rid}) == 0
 
 
 @pytest.mark.parametrize("loss", ["terminate", "invalidate", "unlock"])
