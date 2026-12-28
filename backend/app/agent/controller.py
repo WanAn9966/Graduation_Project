@@ -3,14 +3,14 @@
 import re
 import time
 import unicodedata
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Set
+from dataclasses import dataclass, field
 
 from pydantic import ValidationError
 
 from ..domain.imports import Key, Response, ValidBatch
 from .contracts import (
-    CheckedCompare, Defer, PlanView, PointContext, Policy, ReviewView, ToolDenied, Withdraw, locate,
+    CheckedCompare, Defer, PlanView, PointContext, Policy, ReviewView, Scope, ToolDenied, Withdraw, locate,
 )
 from .diagnosis import Diagnosis
 from .gateway import ReplayGateway, parse_review, review_actions
@@ -31,6 +31,13 @@ class RunPlan:
     request_seconds: int = 12
     point_seconds: int = 25
     run_seconds: int = 180
+    private_ids: frozenset[str] = field(default_factory=frozenset, repr=False)
+
+    def limits(self) -> dict[str, int]:
+        """Only numeric bounds may be persisted or copied to a diagnostic trace."""
+        return dict(request_limit=self.request_limit, point_limit=self.point_limit,
+                    method_limit=self.method_limit, request_seconds=self.request_seconds,
+                    point_seconds=self.point_seconds, run_seconds=self.run_seconds)
 
 
 def plan_run(batch: ValidBatch, policy: Policy) -> RunPlan:
@@ -43,8 +50,8 @@ def plan_run(batch: ValidBatch, policy: Policy) -> RunPlan:
                      if answer.status == "answered" and answer.process is not None
                      and answer.value_num != batch.points[key[1]].standard
                      and any(ref in methods for ref, _ in batch.points[key[1]].methods)
-                     and not _restricted(batch.points[key[1]].prompt, answer, identifiers))
-    return RunPlan(tuple(batch.answers), eligible)
+                     and not _restricted(batch.points[key[1]], answer, policy, identifiers))
+    return RunPlan(tuple(batch.answers), eligible, private_ids=frozenset(identifiers))
 
 
 class Budget:
@@ -55,27 +62,34 @@ class Budget:
                  authorized: Callable[[], bool] = lambda: True):
         self.plan = plan
         self.eligible = frozenset(plan.eligible)
+        self.identifiers = plan.private_ids or _identifiers(sub for sub, _ in plan.order)
         self.used = used
         self.clock = clock
         self.authorized = authorized
         self.deadline = clock() + plan.run_seconds
+        self.started_points: set[Scope] = set()
 
-    def remaining(self, point_deadline: float) -> float:
-        if self.authorized() is not True:
+    def check(self, point_deadline: float) -> float:
+        try:
+            allowed = self.authorized()
+        except OSError:
+            # A permission service outage denies the request. Worker ownership errors must propagate.
+            raise ToolDenied("not_authorized") from None
+        if allowed is not True:
             raise ToolDenied("not_authorized")
-        left = min(self.deadline, point_deadline) - self.clock()
-        if left <= 0:
+        now = self.clock()
+        if now >= min(self.deadline, point_deadline):
             raise ToolDenied("budget_exhausted")
-        return left
+        return now
 
     def reserve(self, point_deadline, prior, gateway):
-        remaining = self.remaining(point_deadline)
+        now = self.check(point_deadline)
         if self.used >= self.plan.request_limit or self.used - prior >= self.plan.point_limit:
             raise ToolDenied("budget_exhausted")
         if not gateway.available:
             raise ToolDenied("circuit_open" if gateway.mode == "mock" else "replay_unavailable")
         self.used += 1
-        return min(remaining, self.plan.request_seconds)
+        return min(self.deadline, point_deadline, now + self.plan.request_seconds)
 
 
 # Replay is limited to approved demo inputs. This extra check never removes context
@@ -95,42 +109,64 @@ def _screening_text(text: str) -> str:
 def _identifiers(codes) -> set[str]:
     # Short answer values and ordinary words are not distinctive identifiers.
     normalized = map(_screening_text, codes)
-    return {code for code in normalized if len(code) >= 4 and any(c.isdigit() for c in code)}
+    return {code.translate(_SEPARATORS) for code in normalized
+            if len(code) >= 4 and any(c.isdigit() for c in code)}
 
 
-def _restricted(prompt: str, answer: Response, identifiers: set[str]) -> bool:
-    return restricted_texts((prompt, answer.process, answer.raw_value), identifiers)
+def _restricted(point, answer: Response, policy: Policy, identifiers: Set[str]) -> bool:
+    return restricted_texts((point.prompt, answer.process, answer.raw_value, point.concept_id,
+                             policy.hypothesis), identifiers)
 
 
-def restricted_texts(texts, identifiers: set[str]) -> bool:
+def restricted_texts(texts, identifiers: Set[str]) -> bool:
+    longest = max(map(len, identifiers), default=0)
+    # Import identifiers may also contain punctuation or non-Latin script.
+    literal_ids = [code for code in identifiers if not (code.isascii() and code.isalnum())]
     for text in texts:
         if len(text) > 2000:
             return True
         screened = _screening_text(text)
-        compact = "".join(screened.split())
-        # Keep decimals separate from telephone groups. Never strip punctuation in the actual view.
-        if _PRIVATE.search(compact.translate(_SEPARATORS)):
+        compact = "".join(screened.split()).translate(_SEPARATORS)
+        if _PRIVATE.search(compact):
             return True
-        if any(token.strip("-_") in identifiers for variant in (screened, compact)
-               for token in re.findall(r"[a-z0-9_-]+", variant)):
+        if not identifiers:
+            continue
+        if any(code in compact and re.search(r"(?<![a-z0-9])" + re.escape(code) + r"(?![a-z0-9])", compact)
+               for code in literal_ids):
             return True
+        # A separator can split an identifier or end it. Match only whole alphanumeric runs.
+        candidates = set()
+        end = 0
+        for match in re.finditer(r"[a-z0-9]+", screened):
+            if screened[end:match.start()].translate(_SEPARATORS).strip():
+                candidates.clear()
+            token = match.group()
+            candidates = {part + token for part in candidates if len(part) + len(token) <= longest}
+            candidates.add(token)
+            if not identifiers.isdisjoint(candidates):
+                return True
+            end = match.end()
     return False
 
 
 def _request(ctx, gateway, budget, deadline, prior, events, view):
     first = isinstance(view, PlanView)
     stage = "plan" if first else "review"
-    timeout = budget.reserve(deadline, prior, gateway)
-    started = budget.clock()
+    expires = budget.reserve(deadline, prior, gateway)
     before = gateway.calls
     status = "invalid_action"
     parsed = False
     raw = None
     try:
         call = gateway.plan if first else gateway.review
-        raw = call(view, timeout=timeout)
-        budget.remaining(deadline)
-        if budget.clock() - started >= timeout:
+        timeout = expires - budget.clock()
+        if timeout <= 0:
+            raise ToolDenied("budget_exhausted")
+        if isinstance(gateway, LiveGateway):
+            raw = call(view, timeout=timeout, time_left=lambda: expires - budget.clock())
+        else:
+            raw = call(view, timeout=timeout)
+        if budget.check(deadline) >= expires:
             raise TimeoutError
         decision = parse_action(ctx, raw) if first else parse_review(ctx, raw)
         parsed = True
@@ -148,7 +184,7 @@ def _request(ctx, gateway, budget, deadline, prior, events, view):
         if gateway.calls == before:
             budget.used -= 1
         elif gateway.mode == "mock":
-            if raw is not None:
+            if raw is not None and status not in ("not_authorized", "budget_exhausted"):
                 gateway.record_result(parsed)
             events.requests.append(dict(stage=stage, model=gateway.model,
                                         prompt_version=gateway.prompt_id(stage),
@@ -170,9 +206,7 @@ def decide(ctx: PointContext, gateway: ReplayGateway | LiveGateway | None, budge
     if isinstance(gateway, LiveGateway):
         events.plan = dict(
             stage_limit=2, model=gateway.model, prompt_version=gateway.prompt_version,
-            request_limit=budget.plan.request_limit, point_limit=budget.plan.point_limit,
-            method_limit=budget.plan.method_limit, request_seconds=budget.plan.request_seconds,
-            point_seconds=budget.plan.point_seconds, run_seconds=budget.plan.run_seconds,
+            **budget.plan.limits(),
         )
     if ctx.answer.status == "blank":
         return events.finish("blank")
@@ -195,11 +229,15 @@ def decide(ctx: PointContext, gateway: ReplayGateway | LiveGateway | None, budge
     if not any(ref == method.ref for ref, _ in ctx.point.methods for method in ctx.policy.methods):
         return events.finish("no_methods")
     key = (ctx.scope.sub_id, ctx.scope.point_id)
+    identifiers = budget.identifiers if budget.plan.order else _identifiers((ctx.scope.sub_id,))
     if (ctx.allow_method is not True or (budget.plan.order and key not in budget.eligible)
-            or _restricted(ctx.point.prompt, ctx.answer, _identifiers((ctx.scope.sub_id,)))):
+            or _restricted(ctx.point, ctx.answer, ctx.policy, identifiers)):
         return events.finish("not_authorized")
-    if budget.plan.method_limit < 1:
+    if budget.plan.method_limit < 1 or budget.used >= budget.plan.request_limit:
         return events.finish("budget_exhausted")
+    if ctx.scope in budget.started_points:
+        return events.finish("budget_denied")
+    budget.started_points.add(ctx.scope)
 
     deadline = budget.clock() + budget.plan.point_seconds
     prior = budget.used
@@ -213,7 +251,7 @@ def decide(ctx: PointContext, gateway: ReplayGateway | LiveGateway | None, budge
             return events.finish("model_deferred")
         checked = CheckedCompare(request=first, evidence=locate(ctx, first.quote))
         # A completed 60th request can still use its tool. Only new requests spend slots.
-        budget.remaining(deadline)
+        budget.check(deadline)
         observation = compare_method(ctx, first)
         events.record("tool", "compare_method", observation.status,
                       hypothesis=first.hypothesis, refute_if=first.refute_if,
@@ -234,3 +272,6 @@ def decide(ctx: PointContext, gateway: ReplayGateway | LiveGateway | None, budge
         return events.finish(exc.code)
     except ValidationError:
         return events.finish("invalid_action")
+    finally:
+        if isinstance(gateway, LiveGateway):
+            gateway.finish_point()

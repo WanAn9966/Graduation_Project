@@ -61,9 +61,13 @@ def hypothesis_matches(ctx: PointContext, checked_compare: CheckedCompare,
     )
 
 
-def _candidate(ctx: PointContext, evidence: Evidence) -> ModelCandidate | None:
+def is_mean_phrase(quote: str) -> bool:
     # A K1 label cannot authorize a negation or a different method inside the quote.
-    if _phrase(evidence.quote) not in _MEAN_PHRASES:
+    return _phrase(quote) in _MEAN_PHRASES
+
+
+def _candidate(ctx: PointContext, evidence: Evidence) -> ModelCandidate | None:
+    if not is_mean_phrase(evidence.quote):
         return None
     process = ctx.answer.process
     if process[:evidence.start].strip() not in _ADOPTION:

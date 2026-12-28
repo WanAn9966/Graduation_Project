@@ -1,6 +1,5 @@
 """Freeze local demo responses independently of the grading and acceptance data."""
 
-from dataclasses import asdict
 from pathlib import Path
 from typing import Literal
 
@@ -53,9 +52,7 @@ def freeze_replay(batch: ValidBatch, policy, plan: dict, versions: dict) -> None
     selected = {sig: scripts[sig] for sig in bindings.values() if sig in scripts}
     private = dict(order=[list(k) for k in run.order], eligible=[list(k) for k in run.eligible],
                    scripts=selected)
-    limits = asdict(run)
-    del limits["order"], limits["eligible"]
-    plan.update(**limits, replay=private, replay_digest=_digest(private),
+    plan.update(**run.limits(), replay=private, replay_digest=_digest(private),
                 model_calls=min(run.request_limit, len(run.eligible) * run.point_limit),
                 eligible_points=len(run.eligible))
     versions.update(plan="full-v3", replay=library.version, verifier=VERIFY_VERSION, controller="bounded-v1")
@@ -97,7 +94,7 @@ def replay_plan(job, batch, policy, *, historical: bool = False) -> RunPlan:
         run = plan_run(batch, policy)
     if (data.get("order") != [list(k) for k in run.order]
             or data.get("eligible") != [list(k) for k in run.eligible]
-            or any(job.plan.get(k) != v for k, v in asdict(run).items() if k not in ("order", "eligible"))
+            or any(job.plan.get(k) != v for k, v in run.limits().items())
             or job.plan.get("model_calls") != min(run.request_limit, len(run.eligible) * run.point_limit)
             or job.plan.get("eligible_points") != len(run.eligible)):
         raise ImportFault("回放顺序或预算不一致")

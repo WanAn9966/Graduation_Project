@@ -105,7 +105,8 @@ def _valid_path(ctx, events, stop):
     if rule != ("program", "diagnose_rule", "miss"):
         return False
     if not actions:
-        return stop in ("no_methods", "not_authorized", "replay_unavailable", "budget_exhausted")
+        return stop in ("no_methods", "not_authorized", "replay_unavailable", "budget_exhausted",
+                        "budget_denied")
     first = actions.pop(0)
     if first == ("model", "defer", "uncertain"):
         return not actions and stop == "model_deferred"

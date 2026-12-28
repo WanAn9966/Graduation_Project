@@ -2,6 +2,7 @@
 import re
 import time
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass
 from hashlib import sha256
 from math import isfinite
@@ -12,6 +13,7 @@ from pydantic import RootModel, ValidationError
 
 from ..domain.imports import ImportFault, decode_record
 from .contracts import PlanView, ReviewView, ToolDenied, load_policy
+from .verify import is_mean_phrase
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,19 +78,21 @@ class LiveGateway:
     def record_result(self, success: bool):
         self._failures = 0 if success else self._failures + 1
 
-    def plan(self, view: PlanView, *, timeout: float) -> dict:
-        # A new point cannot resume the previous point's observation.
+    def finish_point(self) -> None:
         self._pending = None
-        reply = self._request(view, PlanView, "plan-v1", timeout)
+
+    def plan(self, view: PlanView, *, timeout: float, time_left: Callable[[], float] | None = None) -> dict:
+        self.finish_point()
+        reply = self._request(view, PlanView, "plan-v1", timeout, time_left)
         if reply.get("action") == "compare_method":
             self._pending = view, reply.copy()
         return reply
 
-    def review(self, view: ReviewView, *, timeout: float) -> dict:
+    def review(self, view: ReviewView, *, timeout: float, time_left: Callable[[], float] | None = None) -> dict:
         try:
-            return self._request(view, ReviewView, "review-v1", timeout)
+            return self._request(view, ReviewView, "review-v1", timeout, time_left)
         finally:
-            self._pending = None
+            self.finish_point()
 
     def _check_review(self, view):
         if self._pending is None:
@@ -103,8 +107,8 @@ class LiveGateway:
                 or view.request.model_dump() != reply
                 or view.request.hypothesis != self._policy.hypothesis
                 or view.request.refute_if != self._policy.refute_if
-                or len(observation.matched_refs) != 1
-                or observation.matched_refs[0] == original.target
+                or original.target != "K2" or not is_mean_phrase(quote)
+                or observation.matched_refs != ("K1",)
                 or refs.get(observation.matched_refs[0]) != observation.matched_steps
                 or start < 0 or original.process.find(quote, start + 1) >= 0
                 or view.observation.evidence_ref != f"process:{start}-{start + len(quote)}"
@@ -112,7 +116,7 @@ class LiveGateway:
                 or view.observation.target_ref != original.target):
             raise ToolDenied("invalid_view")
 
-    def _request(self, view, schema, version, timeout):
+    def _request(self, view, schema, version, timeout, time_left):
         from .controller import restricted_texts
 
         started = self._clock()
@@ -134,6 +138,8 @@ class LiveGateway:
         # Check the full authorized excerpt. Removing a prefix can invert a student's denial.
         if restricted_texts(texts, set()):
             raise ToolDenied("not_authorized")
+        if material.hypotheses != (self._policy.hypothesis,):
+            raise ToolDenied("invalid_view")
         try:
             approved = self._authorized(material)
         except Exception:
@@ -143,12 +149,14 @@ class LiveGateway:
             raise ToolDenied("not_authorized")
         if schema is ReviewView:
             self._check_review(material)
+        request = dict(request_ref=uuid4().hex, model=self.model, prompt_version=version,
+                       prompt=self._prompts[version], input=material.model_dump(mode="json"))
         remaining = timeout - (self._clock() - started)
+        if time_left is not None:
+            remaining = min(remaining, time_left())
         if not isfinite(remaining) or remaining <= 0:
             raise ToolDenied("budget_exhausted")
-        self.last_request_ref = uuid4().hex
-        request = dict(request_ref=self.last_request_ref, model=self.model, prompt_version=version,
-                       prompt=self._prompts[version], input=material.model_dump(mode="json"))
+        self.last_request_ref = request["request_ref"]
         self.calls += 1
         try:
             response = self._transport(request, timeout=remaining)

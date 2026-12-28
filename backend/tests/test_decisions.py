@@ -137,7 +137,7 @@ def test_planned_eligibility_matches_privacy_check_before_transport(m01, packet,
 
 @pytest.mark.parametrize("prefix", [
     "X2026001，", "Ｘ２０２６００１，", "X\u200b2026001，", "T7701，", "138-1234-5678，",
-    "X2026001 5，", "T7701-",
+    "X2026001 5，", "T7701-", "T7701-Q2，", "T7701_5，", "T-7701，", "Q2_T-7701_5，",
 ])
 def test_bound_identifiers_and_formatted_phone_block_transport(m01, packet, prefix):
     from app.domain.imports import validate
@@ -152,6 +152,43 @@ def test_bound_identifiers_and_formatted_phone_block_transport(m01, packet, pref
     assert (plan.eligible, result.stop, gateway.calls) == ((), "not_authorized", 0)
 
 
+def test_target_matching_another_submission_is_excluded_from_plan(m01, packet):
+    from app.domain.imports import validate
+
+    m01.submitted[1].sub_id = packet.submissions[1].sub_id = "T7701"
+    m01.concepts["T7701"] = m01.concepts["K2"]
+    m01.points[1].concept_id = "T7701"
+    batch = validate(m01, packet)
+    plan = plan_run(batch, load_policy())
+    gateway = ReplayGateway([COMPARE])
+    result = decide(point(batch), gateway, Budget(plan))
+    assert (plan.eligible, result.stop, gateway.calls) == ((), "not_authorized", 0)
+
+
+@pytest.mark.parametrize("identifier", ["sub_id", "student_code"])
+def test_changed_target_is_rechecked_before_transport(m01, packet, identifier):
+    import json
+
+    from app.agent.replay import freeze_replay
+    from app.domain.imports import validate
+
+    if identifier == "student_code":
+        m01.roster[1] = m01.submitted[1].student_code = packet.submissions[1].student_code = "T7701"
+    else:
+        m01.submitted[1].sub_id = packet.submissions[1].sub_id = "T7701"
+    batch = validate(m01, packet)
+    plan = plan_run(batch, load_policy())
+    if identifier == "student_code":
+        frozen = {}
+        freeze_replay(batch, load_policy(), frozen, {})
+        assert "7701" not in json.dumps(frozen) + repr(plan)
+    ctx = point(batch)
+    ctx = replace(ctx, point=replace(ctx.point, concept_id="T7701"))
+    gateway = ReplayGateway([COMPARE])
+    assert decide(ctx, gateway, Budget(plan)).stop == "not_authorized"
+    assert gateway.calls == 0
+
+
 def test_short_identifiers_preserve_answer_and_quote_offsets(m01, packet):
     from app.domain.imports import validate
 
@@ -163,6 +200,18 @@ def test_short_identifiers_preserve_answer_and_quote_offsets(m01, packet):
     result = decide(point(batch), ReplayGateway([COMPARE, PROPOSE]), Budget(plan))
     assert result.stop == "accepted"
     assert result.candidate.evidence.start == 3
+
+
+def test_longer_alphanumeric_words_do_not_match_identifiers(m01, packet):
+    from app.domain.imports import validate
+
+    m01.submitted[1].sub_id = packet.submissions[1].sub_id = "T7701"
+    prefix = "XT7701，T77012，"
+    packet.submissions[0].answers[1].process = prefix + COMPARE["quote"]
+    batch = validate(m01, packet)
+    gateway = ReplayGateway([dict(action="defer", reason="uncertain")])
+    result = decide(point(batch), gateway, Budget(plan_run(batch, load_policy())))
+    assert (result.stop, gateway.calls) == ("model_deferred", 1)
 
 
 def test_permission_loss_after_first_request_discards_answer(batch):
@@ -260,3 +309,25 @@ def test_whole_replay_stops_at_sixty_and_still_checks_the_last_equation(m01, pac
     for mark in marks:
         teacher_replay(job, batch, mark, results[mark.key], policy)
     verify_scores(batch, marks, reports)
+
+
+@pytest.mark.parametrize("code", ["T-77", "T_77", "T/7701", "T:7701", "T#7701", "小组7701"])
+def test_separated_roster_identifier_is_still_private(m01, packet, code):
+    from app.domain.imports import validate
+
+    m01.submitted[1].sub_id = packet.submissions[1].sub_id = code
+    packet.submissions[0].answers[1].process = code + ", " + COMPARE["quote"]
+    batch = validate(m01, packet)
+    plan = plan_run(batch, load_policy())
+    model = ReplayGateway([COMPARE])
+    assert decide(point(batch), model, Budget(plan)).stop == "not_authorized"
+    assert not plan.eligible and model.calls == 0
+
+
+def test_rebound_replay_denial_has_a_verifiable_trace(batch):
+    budget = Budget()
+    assert decide(point(batch), ReplayGateway([COMPARE, PROPOSE]), budget).stop == "accepted"
+    ctx = point(batch)
+    second = decide(ctx, ReplayGateway([COMPARE]), budget)
+    assert second.stop == "budget_denied"
+    assert checked_trace(ctx, second)["model_calls"] == 0

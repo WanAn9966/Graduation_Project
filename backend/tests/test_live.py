@@ -180,24 +180,18 @@ def test_invalid_actions_trip_circuit_only_when_consecutive():
     assert not model.available and model.calls == 6
 
 
-def test_continuous_failures_preserve_marks_and_stop_new_requests():
-    from app.agent.contracts import bind_point, load_policy
+def test_continuous_failures_preserve_marks_and_stop_new_requests(m01, packet):
     from app.agent.controller import Budget, decide
-    from app.domain.scoring import score_point
-    from test_agent import CASES, _batch
+    from test_gateway_control import fault_points
 
-    sample = CASES[0]
-    subject = sample["subject"]
-    batch = _batch(subject, {})
-    mark = score_point(batch, (subject["sub_id"], subject["point_id"]))
     transport = Local(TimeoutError(), "{}", None)
     model = gateway(transport)
     budget = Budget()
-    for stop in ("timeout", "invalid_action", "model_refused", "circuit_open"):
-        ctx = bind_point(batch, mark, snap_id=1, run_id=2, policy=load_policy(), allow_method=True)
+    stops = ("timeout", "invalid_action", "model_refused", "circuit_open")
+    for ctx, stop in zip(fault_points(m01, packet), stops, strict=True):
         result = decide(ctx, model, budget)
         assert result.stop == stop and result.outcome == "manual" and result.candidate is None
-        assert result.score == mark.score == 0
+        assert result.score == ctx.score == 0
         assert result.trace["mode"] == "mock" and result.trace["live_calls"] == 0
     assert model.calls == budget.used == len(transport.requests) == 3
 
@@ -221,6 +215,27 @@ def test_only_the_authorized_quoted_observation_can_be_shown():
     with pytest.raises(ToolDenied, match="invalid_view"):
         model.review(REVIEW.model_copy(update={"observation": observation}), timeout=5)
     assert len(transport.requests) == 1
+
+
+def test_gateway_rejects_matching_metadata_for_an_unverified_method():
+    plan = PLAN.model_copy(update={"process": "猜答案"})
+    request = REVIEW.request.model_copy(update={"quote": plan.process})
+    observation = REVIEW.observation.model_copy(update={"evidence_ref": "process:0-3"})
+    view = REVIEW.model_copy(update={"process": plan.process, "request": request, "observation": observation})
+    transport = Local(request.model_dump_json(), DEFER)
+    model = gateway(transport)
+    model.plan(plan, timeout=12)
+    with pytest.raises(ToolDenied, match="invalid_view"):
+        model.review(view, timeout=5)
+    assert len(transport.requests) == 1
+
+
+def test_gateway_refuses_hypotheses_outside_the_configured_policy():
+    transport = Local(REVIEW.request.model_dump_json())
+    model = gateway(transport)
+    with pytest.raises(ToolDenied, match="invalid_view"):
+        model.plan(PLAN.model_copy(update={"hypotheses": ("other",)}), timeout=12)
+    assert not transport.requests
 
 
 def test_faulty_mock_does_not_echo_the_local_error():
