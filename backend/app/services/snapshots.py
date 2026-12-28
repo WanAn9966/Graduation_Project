@@ -150,7 +150,7 @@ def load_snapshot(db: Connection, work_id: str, snap_id: int) -> ValidBatch:
             submissions=[dict(sub_id=sub, student_code=codes[sub], answers=answers[sub])
                          for sub in order],
         )
-        batch = validate(manifest, packet, independent=snapshot.check_level == "independent")
+        batch = validate(manifest, packet, independent=snapshot.check_level == "independent", historical=True)
     except (KeyError, ValidationError, ImportFault):
         raise ImportFault(fault) from None
     if (source.get("manifest") != manifest.source or source.get("packet_digest") != packet_digest(packet)

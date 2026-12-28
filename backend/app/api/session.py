@@ -1,5 +1,6 @@
 """Signed session references and request-scoped member authorization."""
 
+import re
 from dataclasses import dataclass
 from ipaddress import ip_address
 from secrets import compare_digest, token_urlsafe
@@ -18,6 +19,7 @@ from ..db.base import get_db
 router = APIRouter(prefix="/session")
 Database = Annotated[Connection, Depends(get_db, scope="function")]
 COOKIE = "zhixu_session"
+_USER_ID = r"^[^\s\x00]+$"
 _hasher = PasswordHasher()
 
 
@@ -53,7 +55,7 @@ class Auth:
         if not isinstance(accounts, dict) or not accounts:
             raise ValueError("请配置本地账号")
         for uid, encoded in accounts.items():
-            if not isinstance(uid, str) or not uid.strip() or "\0" in uid:
+            if not isinstance(uid, str) or not re.fullmatch(_USER_ID, uid):
                 raise ValueError("账号 ID 无效")
             if not isinstance(encoded, str) or not encoded.startswith("$argon2id$") or _matches(encoded, ""):
                 raise ValueError("请配置非空口令的 Argon2id 哈希")
@@ -150,7 +152,7 @@ def read_session(request: Request, response: Response, session: _Session | None 
 class Login(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
-    user_id: str = Field(pattern=r"^[^\s\x00]+$")
+    user_id: str = Field(pattern=_USER_ID)
     password: str = Field(min_length=1, repr=False)
 
 
@@ -169,8 +171,9 @@ def login(body: Login, request: Request, response: Response, conn: Database,
     return _reply(response, auth, _Session(token_urlsafe(32), actor), issue=True)
 
 
-@router.delete("", status_code=204, dependencies=[Depends(require_csrf)])
-def logout(request: Request, response: Response, conn: Database, actor: Actor = Depends(get_actor)):
+@router.delete("", status_code=204)
+def logout(request: Request, response: Response, conn: Database,
+           actor: Actor = Depends(get_actor), _: None = Depends(require_csrf)):
     result = conn.execute(text("""
         UPDATE member SET session_version = session_version + 1
         WHERE user_id = :user_id AND enabled AND session_version = :version

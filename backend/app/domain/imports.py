@@ -108,24 +108,35 @@ class ImportCommand(_Record):
     packet: Packet
 
 
-def _unique_object(pairs):
-    result = {}
-    for key, value in pairs:
-        if _invalid_text.search(key):
-            raise ImportFault("JSON 字段名含不可存储的字符")
-        if key in result:
-            raise ImportFault(f"JSON 字段重复：{key}")
-        result[key] = value
-    return result
+class _ObjectPairs(list):
+    """Keep JSON objects distinct from arrays until their full path is known."""
 
 
-def _invalid_constant(token):
-    raise ImportFault(f"JSON 非有限数字：{token}")
+class _NonFinite(str):
+    """Defer rejection until the reader can identify the offending field."""
+
+
+def _unpack(value, path):
+    if isinstance(value, _NonFinite):
+        raise ImportFault(f"{path} 不是有限数字：{value}")
+    if isinstance(value, _ObjectPairs):
+        result = {}
+        for key, child in value:
+            if _invalid_text.search(key):
+                raise ImportFault(f"{path} 的 JSON 字段名含不可存储的字符")
+            if key in result:
+                raise ImportFault(f"JSON 字段重复：{path}.{key}")
+            result[key] = _unpack(child, f"{path}.{key}")
+        return result
+    if isinstance(value, list):
+        return [_unpack(child, f"{path}[{i}]") for i, child in enumerate(value)]
+    return value
 
 
 def decode_record[T: BaseModel](text: str, schema: type[T]) -> T:
     try:
-        data = json.loads(text, object_pairs_hook=_unique_object, parse_constant=_invalid_constant)
+        raw = json.loads(text, object_pairs_hook=_ObjectPairs, parse_constant=_NonFinite)
+        data = _unpack(raw, "$")
     except json.JSONDecodeError as exc:
         raise ImportFault(f"JSON 语法错误，第 {exc.lineno} 行第 {exc.colno} 列") from exc
     except ImportFault:
@@ -213,7 +224,7 @@ def _unique(values, field):
     return seen
 
 
-def _criteria(manifest: Manifest) -> dict[str, Criterion]:
+def _criteria(manifest: Manifest, *, historical: bool) -> dict[str, Criterion]:
     if not manifest.questions or not manifest.points:
         raise ImportFault("questions 和 points 均不能为空")
     _unique((q.question_id for q in manifest.questions), "questions.question_id")
@@ -229,10 +240,15 @@ def _criteria(manifest: Manifest) -> dict[str, Criterion]:
             raise ImportFault(f"{path}.concept_id 未定义")
         methods = []
         if p.methods is not None:
-            for method in p.methods:
+            seen = set()
+            for index, method in enumerate(p.methods):
                 if method.concept_id not in manifest.concepts:
-                    raise ImportFault(f"{path}.methods.concept_id 未定义")
-                methods.append((method.concept_id, method.description))
+                    raise ImportFault(f"{path}.methods[{index}].concept_id 未定义")
+                entry = method.concept_id, method.description
+                if not historical and entry in seen:
+                    raise ImportFault(f"{path}.methods[{index}] 方法重复")
+                seen.add(entry)
+                methods.append(entry)
         maximum = _decimal(p.max_score, path + ".max_score", positive=True)
         parts[p.question_id].append(maximum)
         points[p.point_id] = Criterion(
@@ -288,11 +304,14 @@ def _response(key: Key, raw: Answer) -> Response:
     return Response("answered", raw.raw_value, _decimal(raw.raw_value, path + ".raw_value"), raw.process)
 
 
-def validate(manifest: Manifest, packet: Packet, *, independent: bool = False) -> ValidBatch:
-    """Validate one batch, trusting provenance only when supplied by the caller."""
-    if packet.work_id != manifest.work_id or packet.manifest_id != manifest.manifest_id:
-        raise ImportFault("work_id 或 manifest_id 与清单不符")
-    points = _criteria(manifest)
+def validate(manifest: Manifest, packet: Packet, *, independent: bool = False,
+             historical: bool = False) -> ValidBatch:
+    """Historical snapshots may contain identical method entries accepted by earlier imports."""
+    if packet.work_id != manifest.work_id:
+        raise ImportFault("work_id 与清单不符")
+    if packet.manifest_id != manifest.manifest_id:
+        raise ImportFault("manifest_id 与清单不符")
+    points = _criteria(manifest, historical=historical)
     students = _bindings(manifest, packet)
     expected = [(sub, point) for sub in students for point in points]
     if not expected:

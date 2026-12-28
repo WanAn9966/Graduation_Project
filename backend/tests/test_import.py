@@ -156,7 +156,7 @@ def test_state_value_conflict_has_location(m01, packet, status, raw, process):
 @pytest.mark.parametrize("text,key", [
     ('{"raw_value":"4","raw_value":"5"}', "raw_value"),
     ('{"a":{"status":"blank","status":"answered"}}', "status"),
-    ('{"value":NaN}', "NaN"), ('{"value":Infinity}', "Infinity"),
+    ('{"value":NaN}', "value.*NaN"), ('{"value":Infinity}', "value.*Infinity"),
     ('{', "JSON"),
 ])
 def test_raw_json_rejected_before_coercion(text, key):
@@ -204,3 +204,27 @@ def test_frozen_rule_keeps_original_decimal_text(m01, packet):
     assert item.standard_raw == "+005.00"
     assert item.max_score_raw == "002.0"
     assert item.question_max_raw == "02.00"
+
+
+@pytest.mark.parametrize("field", ["work_id", "manifest_id"])
+def test_wrong_identity_names_the_mismatched_field(m01, packet, field):
+    setattr(packet, field, "other")
+    with pytest.raises(ImportFault, match=f"^{field} 与清单不符"):
+        validate(m01, packet)
+
+
+def test_duplicate_field_identifies_which_submission_and_answer():
+    value = '{"submissions":[{},{"answers":[{"raw_value":"private","raw_value":"5"}]}]}'
+    with pytest.raises(ImportFault) as fault:
+        parse_packet(value)
+    assert "submissions[1].answers[0].raw_value" in str(fault.value)
+    assert "private" not in str(fault.value)
+
+
+def test_only_identical_methods_on_a_point_are_duplicates(m01, packet):
+    methods = m01.points[1].methods
+    methods.append(methods[0].model_copy(update={"description": "全部数值求和再除以 3"}))
+    assert len(validate(m01, packet).points["Q2"].methods) == 3
+    methods.append(methods[0])
+    with pytest.raises(ImportFault, match=r"points\[Q2\]\.methods\[3\].*重复"):
+        validate(m01, packet)

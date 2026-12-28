@@ -129,3 +129,20 @@ def test_revoked_member_between_authentication_and_work_query(db_engine):
         with db_engine.begin() as writer:
             writer.execute(text("DELETE FROM assignment WHERE work_id='W-race'"))
             writer.execute(text("DELETE FROM member WHERE user_id='T-race'"))
+
+
+@pytest.mark.postgres
+def test_expired_session_logout_requires_login(t01, monkeypatch):
+    url = "/api/session"
+    token = t01.get(url).json()["csrf_token"]
+    now = int(time.time())
+    monkeypatch.setattr(TimestampSigner, "get_timestamp", lambda self: now + 3601)
+    result = t01.delete(url, headers={"Origin": "https://testserver", "X-CSRF-Token": token})
+    assert result.status_code == 401
+
+
+def test_account_settings_reject_an_id_the_login_form_cannot_use(account_hashes):
+    from app.api.session import Auth
+
+    with pytest.raises(ValueError):
+        Auth("https://testserver", secrets.token_urlsafe(32), {"Test Teacher": account_hashes["T01"]})

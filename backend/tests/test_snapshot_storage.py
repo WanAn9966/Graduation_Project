@@ -153,3 +153,19 @@ def test_submitter_cannot_be_disabled_during_import(db, db_engine, m01, packet):
         db.rollback()
         with db_engine.begin() as other:
             other.execute(text("DELETE FROM member WHERE user_id = 'locking-student'"))
+
+
+def test_legacy_snapshot_keeps_its_original_repeated_methods(classroom, m01, packet):
+    first = save(classroom, m01, packet)
+    with classroom.begin_nested():
+        classroom.execute(text("""
+            UPDATE snapshot SET manifest=jsonb_set(manifest,'{points,1,methods}',
+                (manifest #> '{points,1,methods}') || (manifest #> '{points,1,methods,0}'))
+            WHERE snap_id=:snap
+        """), {"snap": first})
+        classroom.execute(text("""
+            UPDATE point SET methods=methods || (methods->0)
+            WHERE snap_id=:snap AND point_id='Q2'
+        """), {"snap": first})
+        methods = load_snapshot(classroom, "W01", first).points["Q2"].methods
+        assert len(methods) == 3 and methods[0] == methods[2]
