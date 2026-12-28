@@ -5,6 +5,7 @@ from collections import deque
 from pydantic import ValidationError
 
 from .contracts import PlanView, PointContext, Propose, ReviewView, ToolDenied, Withdraw
+from .live import LiveGateway
 from .tools import check_action
 
 
@@ -14,6 +15,8 @@ _CONTROL_FIELDS = {"expected", "settings", "subject", "overrides", "replay",
 
 
 class ReplayGateway:
+    mode = "replay"
+
     def __init__(self, replies: list[dict]):
         if not isinstance(replies, list) or any(
             not isinstance(reply, dict) or _CONTROL_FIELDS.intersection(reply) for reply in replies
@@ -46,6 +49,17 @@ class ReplayGateway:
         if reply == {"transport_error": "timeout"}:
             raise TimeoutError
         return reply
+
+
+def create_gateway(mode: str, *, replies=None, mock=None) -> ReplayGateway | LiveGateway | None:
+    """Server-side selection. A deployment approval and provider are still pending D05."""
+    if mode == "off" and replies is None and mock is None:
+        return None
+    if mode == "replay" and mock is None:
+        return ReplayGateway(replies)
+    if mode == "mock" and replies is None and type(mock) is LiveGateway:
+        return mock
+    raise ToolDenied("not_authorized")
 
 
 def parse_review(ctx: PointContext, payload: dict) -> Propose | Withdraw:

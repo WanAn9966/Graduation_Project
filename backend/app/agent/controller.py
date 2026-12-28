@@ -14,6 +14,7 @@ from .contracts import (
 )
 from .diagnosis import Diagnosis
 from .gateway import ReplayGateway, parse_review, review_actions
+from .live import LiveGateway
 from .rules import check_rule_candidate, diagnose_rule
 from .tools import compare_method, model_actions, parse_action
 from .trace import Trace
@@ -72,14 +73,18 @@ class Budget:
         if self.used >= self.plan.request_limit or self.used - prior >= self.plan.point_limit:
             raise ToolDenied("budget_exhausted")
         if not gateway.available:
-            raise ToolDenied("replay_unavailable")
+            raise ToolDenied("circuit_open" if gateway.mode == "mock" else "replay_unavailable")
         self.used += 1
         return min(remaining, self.plan.request_seconds)
 
 
 # Replay is limited to approved demo inputs. This extra check never removes context
 # around a quote: if the whole passage cannot be sent, neither round may see it.
-_PRIVATE = re.compile(r"姓名|学号|身份证|手机号|电话号码|邮箱|我是|我叫|studentid|[sb]\d{2,}|@|\d{11}", re.I)
+_PRIVATE = re.compile(
+    r"姓名|名字是|名字叫|学号|身份证|手机号|电话号码|邮箱|我是|我叫|studentid|[sb]\d{2,}|@|\d{11}"
+    r"|(?:^|[，。；,;])(?!(?:检查|核对|过程|解法|答案|复算|验算):)[一-鿿]{2,4}:", re.I,
+)
+_SEPARATORS = str.maketrans("", "", "-_()（）—–.·")
 
 
 def _screening_text(text: str) -> str:
@@ -94,12 +99,17 @@ def _identifiers(codes) -> set[str]:
 
 
 def _restricted(prompt: str, answer: Response, identifiers: set[str]) -> bool:
-    for text in (prompt, answer.process, answer.raw_value):
+    return restricted_texts((prompt, answer.process, answer.raw_value), identifiers)
+
+
+def restricted_texts(texts, identifiers: set[str]) -> bool:
+    for text in texts:
         if len(text) > 2000:
             return True
         screened = _screening_text(text)
         compact = "".join(screened.split())
-        if _PRIVATE.search(compact.replace("-", "")):
+        # Keep decimals separate from telephone groups. Never strip punctuation in the actual view.
+        if _PRIVATE.search(compact.translate(_SEPARATORS)):
             return True
         if any(token.strip("-_") in identifiers for variant in (screened, compact)
                for token in re.findall(r"[a-z0-9_-]+", variant)):
@@ -112,6 +122,10 @@ def _request(ctx, gateway, budget, deadline, prior, events, view):
     stage = "plan" if first else "review"
     timeout = budget.reserve(deadline, prior, gateway)
     started = budget.clock()
+    before = gateway.calls
+    status = "invalid_action"
+    parsed = False
+    raw = None
     try:
         call = gateway.plan if first else gateway.review
         raw = call(view, timeout=timeout)
@@ -119,12 +133,28 @@ def _request(ctx, gateway, budget, deadline, prior, events, view):
         if budget.clock() - started >= timeout:
             raise TimeoutError
         decision = parse_action(ctx, raw) if first else parse_review(ctx, raw)
+        parsed = True
+        status = decision.action
     except TimeoutError:
+        status = "timeout"
         events.record("model", stage, "timeout")
         raise ToolDenied("timeout") from None
     except ToolDenied as exc:
-        events.record("model", stage, exc.code)
+        status = exc.code
+        if gateway.calls > before:
+            events.record("model", stage, exc.code)
         raise
+    finally:
+        if gateway.calls == before:
+            budget.used -= 1
+        elif gateway.mode == "mock":
+            if raw is not None:
+                gateway.record_result(parsed)
+            events.requests.append(dict(stage=stage, model=gateway.model,
+                                        prompt_version=gateway.prompt_id(stage),
+                                        prompt_digest=gateway.prompt_digest(stage),
+                                        request_ref=gateway.last_request_ref,
+                                        response_ref=gateway.last_response_ref, stop=status))
     if isinstance(decision, (Defer, Withdraw)):
         events.record("model", decision.action, decision.reason)
     else:
@@ -132,9 +162,18 @@ def _request(ctx, gateway, budget, deadline, prior, events, view):
     return decision
 
 
-def decide(ctx: PointContext, gateway: ReplayGateway | None, budget: Budget) -> Diagnosis:
+def decide(ctx: PointContext, gateway: ReplayGateway | LiveGateway | None, budget: Budget) -> Diagnosis:
+    if gateway is not None and not isinstance(gateway, (ReplayGateway, LiveGateway)):
+        raise ToolDenied("not_authorized")
     ctx.start_decision()
-    events = Trace(ctx, "off" if gateway is None else "replay")
+    events = Trace(ctx, "off" if gateway is None else gateway.mode)
+    if isinstance(gateway, LiveGateway):
+        events.plan = dict(
+            stage_limit=2, model=gateway.model, prompt_version=gateway.prompt_version,
+            request_limit=budget.plan.request_limit, point_limit=budget.plan.point_limit,
+            method_limit=budget.plan.method_limit, request_seconds=budget.plan.request_seconds,
+            point_seconds=budget.plan.point_seconds, run_seconds=budget.plan.run_seconds,
+        )
     if ctx.answer.status == "blank":
         return events.finish("blank")
     if ctx.score == ctx.point.max_score:

@@ -14,6 +14,8 @@ class Trace:
         self.ctx = ctx
         self.mode = mode
         self.events = []
+        self.requests = []
+        self.plan = None
         self.started = perf_counter_ns()
         self.record("program", "score", "verified")
 
@@ -28,6 +30,8 @@ class Trace:
         trace = dict(tool="score", version=self.ctx.rule_version, verified=True, mode=self.mode,
                      model_calls=sum(e["actor"] == "model" for e in self.events), live_calls=0,
                      method_checks=self.ctx.method_checks, stop=stop, events=self.events)
+        if self.mode == "mock":
+            trace.update(plan=self.plan, requests=self.requests, transport_calls=len(self.requests))
         trace["digest"] = _digest(dict(scope=self.ctx.scope.model_dump(), trace=trace))
         return Diagnosis(outcome, candidate, trace, self.ctx.score)
 

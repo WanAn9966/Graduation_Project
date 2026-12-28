@@ -11,7 +11,7 @@ from ..domain.report import ScoreFault
 from .contracts import Candidate, ModelCandidate, ToolDenied, bind_point
 from .controller import Budget, RunPlan, decide, plan_run
 from .diagnosis import _digest, frozen_policy
-from .gateway import ReplayGateway
+from .gateway import ReplayGateway, create_gateway
 from .rules import check_rule_candidate
 from .trace import checked_trace
 from .verify import VERIFY_VERSION, check_model_candidate
@@ -117,7 +117,7 @@ def run_replay(job, batch, marks, authorized):
         ctx = bind_point(batch, mark, snap_id=job.snap_id, run_id=job.run_id,
                          policy=policy, allow_method=True)
         # No matching approved input means an empty transport, never a guessed response.
-        gateway = ReplayGateway(scripts.get(_material(batch, key), []))
+        gateway = create_gateway("replay", replies=scripts.get(_material(batch, key), []))
         result = decide(ctx, gateway, budget)
         if result.score != mark.score or gateway.calls != result.trace["model_calls"]:
             raise ScoreFault("诊断与初判或实际调用次数不一致")
