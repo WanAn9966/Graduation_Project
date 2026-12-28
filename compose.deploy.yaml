@@ -1,0 +1,60 @@
+name: zhixu-deploy
+services:
+  db:
+    image: postgres:16@sha256:dd2bf3ce2dc83a81674cf7f217fcfd8a5009a4b325dda5b843bfee82a06cff6f
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: zhixu_local
+      POSTGRES_PASSWORD: ${ZHIXU_PG_ADMIN_PASSWORD:?Set a private PostgreSQL administrator password}
+      ZHIXU_DB_PASSWORD: ${ZHIXU_DB_PASSWORD:?Set a separate URL-safe application password}
+    volumes:
+      - zhixu_pg:/var/lib/postgresql/data
+      - ./backend/db-init.sql:/docker-entrypoint-initdb.d/01-role.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "zhixu", "-d", "zhixu_local"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  api:
+    image: &app-image ${ZHIXU_IMAGE:-zhixu-app:t13}
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    environment:
+      ZHIXU_DATABASE_URL: &database-url postgresql+psycopg://zhixu:${ZHIXU_DB_PASSWORD:?Set a separate URL-safe application password}@db:5432/zhixu_local
+      ZHIXU_ORIGIN: ${ZHIXU_ORIGIN:-http://127.0.0.1:${ZHIXU_HTTP_PORT:-8000}}
+      ZHIXU_SESSION_SECRET: ${ZHIXU_SESSION_SECRET:?Set a private session signing secret}
+      ZHIXU_ACCOUNTS_FILE: /run/zhixu/credentials.json
+      ZHIXU_IMPORTS_FILE:
+    ports:
+      - "127.0.0.1:${ZHIXU_HTTP_PORT:-8000}:8000"
+    volumes:
+      - type: bind
+        source: ${ZHIXU_ACCOUNTS_FILE:?Set the path to the private credentials file}
+        target: /run/zhixu/credentials.json
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/health', timeout=2).close()"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  worker:
+    image: *app-image
+    command: ["python", "-m", "backend.app.worker"]
+    restart: unless-stopped
+    environment:
+      ZHIXU_DATABASE_URL: *database-url
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  zhixu_pg:

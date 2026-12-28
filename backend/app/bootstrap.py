@@ -2,6 +2,7 @@
 
 import json
 import os
+from collections.abc import Callable
 from getpass import getpass
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from sqlalchemy import Engine, text
 from .db.base import configured_engine
 
 
-def provision(engine: Engine, path: Path) -> None:
+def provision(engine: Engine, path: Path, *, password_prompt: Callable[[str], str] | None = None) -> None:
     if path.exists():
         raise FileExistsError("凭据文件已存在，拒绝覆盖")
     members = [
@@ -23,8 +24,9 @@ def provision(engine: Engine, path: Path) -> None:
     ]
     hasher = PasswordHasher()
     hashes = {}
+    ask_password = getpass if password_prompt is None else password_prompt
     for user_id, *_ in members:
-        password = getpass(f"为模拟账号 {user_id} 设置本地口令：")
+        password = ask_password(f"为模拟账号 {user_id} 设置本地口令：")
         if not password.strip():
             raise ValueError("口令不能为空")
         hashes[user_id] = hasher.hash(password)

@@ -10,8 +10,8 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import Engine
-from sqlalchemy.exc import OperationalError
+from sqlalchemy import Engine, text
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from .api import drafts, reports, runs, session, works
 from .db.base import configured_engine
@@ -37,6 +37,16 @@ def build_app(engine: Engine, auth: session.Auth, *,
     app.include_router(runs.router, prefix="/api")
     app.include_router(drafts.router, prefix="/api")
     app.include_router(reports.router, prefix="/api")
+
+    @app.get("/api/health")
+    def health():
+        try:
+            with engine.connect() as db:
+                # Validate connectivity and that the published-report schema exists.
+                db.execute(text("SELECT draft_id FROM personal_report LIMIT 0"))
+        except SQLAlchemyError:
+            return JSONResponse({"status": "unavailable"}, status_code=503)
+        return {"status": "ready"}
 
     @app.exception_handler(RequestValidationError)
     async def invalid_input(request: Request, exc: RequestValidationError):
