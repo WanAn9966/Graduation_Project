@@ -24,6 +24,8 @@ from .access import require_work
 from .receipts import Command
 from .snapshots import load_snapshot
 
+_STEPS = ["load", "score", "verify", "diagnose", "persist"]
+
 
 class StartRun(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
@@ -128,8 +130,7 @@ def start_run(actor: Actor, command: StartRun, *, db: Connection) -> RunReceipt:
     total = db.scalar(text("SELECT count(*) FROM answer WHERE snap_id=:snap"), {"snap": command.snap_id})
     if not total or not snap.packet_digest or snap.rule_version != "numeric-v1":
         raise ImportFault("快照缺少完整的作答、来源或评分规则")
-    plan = dict(scope="all", total=total, model_calls=0,
-                steps=["load", "score", "verify", "diagnose", "persist"],
+    plan = dict(scope="all", total=total, model_calls=0, steps=_STEPS,
                 packet_digest=snap.packet_digest, manifest_digest=snap.manifest_digest)
     versions = dict(plan="full-v2", rule=snap.rule_version, scoring="numeric-v1", report="coverage-v1")
     batch = load_snapshot(db, snap.work_id, command.snap_id) if replay else None
@@ -177,9 +178,19 @@ def valid_frozen_inputs(run, snap, *, failed: bool = False) -> bool:
     if (run.strategy, run.mode) == ("assisted", "replay"):
         if snap.dataset != "demo" or version != "full-v3":
             return False
-    elif (run.strategy, run.mode) != ("rule_only", "off") or version not in ("full-v1", "full-v2"):
+    elif (run.strategy, run.mode) == ("rule_only", "off") and version in ("full-v1", "full-v2"):
+        for field in ("model_calls", "method_limit"):
+            if version == "full-v1" and field == "method_limit" and field not in plan:
+                continue
+            if type(plan.get(field)) is not int or plan[field] != 0:
+                return False
+    else:
         return False
-    if (versions.get("scoring") != "numeric-v1" or not versions.get("rule")
+    steps = ["load", "score", "verify", "persist"] if version == "full-v1" else _STEPS
+    if (plan.get("scope") != "all" or plan.get("steps") != steps
+            or type(plan.get("total")) is not int or plan["total"] != run.total
+            or versions.get("report") != "coverage-v1"
+            or versions.get("scoring") != "numeric-v1" or not versions.get("rule")
             or not plan.get("packet_digest") or (version != "full-v1" and not plan.get("manifest_digest"))):
         return False
     # A changed snapshot may be the cause of failure. Keep its failure summary readable.

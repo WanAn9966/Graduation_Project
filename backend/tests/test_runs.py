@@ -47,6 +47,16 @@ def detail(user, run_id):
     "versions=versions - 'scoring'",
     "plan='[]'::jsonb",
     "versions='[]'::jsonb",
+    "versions=versions - 'report'",
+    "plan=jsonb_set(plan,'{total}','9')",
+    "plan=jsonb_set(plan,'{total}','12.0')",
+    "plan=jsonb_set(plan,'{scope}','\"subset\"')",
+    "plan=jsonb_set(plan,'{steps}','[]')",
+    "plan=jsonb_set(plan,'{model_calls}','1')",
+    "plan=jsonb_set(plan,'{model_calls}','false')",
+    "plan=jsonb_set(plan,'{method_limit}','1')",
+    "plan=jsonb_set(plan,'{method_limit}','false')",
+    "plan=plan - 'method_limit'",
 ])
 def test_invalid_frozen_inputs_do_not_block_next_run(teacher, snap, db_engine, damage):
     first = int(submit(teacher, snap, "broken")["run_id"])
