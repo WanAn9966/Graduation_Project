@@ -14,7 +14,8 @@ def test_upgrade_downgrade_and_rebuild(db_engine, migration_config):
     inputs = {
         "member", "assignment", "snapshot", "point", "submission", "answer", "command_receipt",
     }
-    expected = inputs | {"analysis_run", "mark"}
+    runs = inputs | {"analysis_run", "mark"}
+    expected = runs | {"draft", "draft_item", "review_event", "personal_report"}
     command.downgrade(migration_config, "001")
     try:
         assert tables() == inputs
@@ -44,6 +45,49 @@ def test_upgrade_downgrade_and_rebuild(db_engine, migration_config):
                     VALUES (:actor, :request, :action, :target, 'digest', 202,
                             jsonb_build_object('run_id', CAST(:run AS text)))
                 """), dict(actor=actor, request=request, action=action, target=str(snap), run=run))
+            draft = db.scalar(text(DRAFT), dict(run=first, snap=snap))
+            db.execute(text("UPDATE assignment SET active_draft_id = :draft"), dict(draft=draft))
+            db.execute(text("""
+                INSERT INTO review_event (draft_id, actor_id, request_id, action, params, rev)
+                VALUES (:draft, 'm-t', :request, 'create', '{}', 1)
+            """), [dict(draft=draft, request=request)
+                   for request in ("create-1", "other-result", "other-action")])
+            db.execute(text("""
+                INSERT INTO command_receipt (actor_id, request_id, action, target, params_digest,
+                                             http_status, result)
+                VALUES (:actor, :request, :action, 'm-w', 'digest', 201,
+                        jsonb_build_object('draft_id', CAST(:draft AS bigint)))
+            """), [
+                dict(actor="m-t", request="create-1", action="create", draft=draft),
+                dict(actor="m-other", request="create-1", action="create", draft=draft),
+                dict(actor="m-t", request="other-result", action="create", draft=draft + 1),
+                dict(actor="m-t", request="other-action", action="publish", draft=draft),
+            ])
+            # A successful no-op has a receipt but deliberately no edit event.
+            db.execute(text("""
+                INSERT INTO command_receipt(actor_id,request_id,action,target,params_digest,http_status,result)
+                VALUES ('m-t','unchanged','edit','point','review-v1:local',200,
+                        jsonb_build_object('draft_id', CAST(:draft AS text)))
+            """), dict(draft=draft))
+        command.downgrade(migration_config, "002")
+        assert tables() == runs
+        with db_engine.connect() as db:
+            assert db.execute(text("""
+                SELECT active_draft_id, current_release_id, run_id
+                FROM assignment JOIN analysis_run USING (work_id) WHERE request_id = 'first'
+            """)).one() == (None, None, first)
+            assert set(db.execute(text("SELECT actor_id, request_id FROM command_receipt"))) == {
+                ("m-t", "import-1"), ("m-t", "first"), ("m-other", "first"),
+                ("m-t", "different-request"), ("m-t", "different-run"), ("m-t", "different-action"),
+                ("m-other", "create-1"), ("m-t", "other-result"), ("m-t", "other-action"),
+            }
+        command.upgrade(migration_config, "head")
+        assert tables() == expected
+        with db_engine.connect() as db:
+            assert db.scalar(text("SELECT count(*) FROM analysis_run WHERE snap_id=:snap"),
+                             {"snap": snap}) == 3
+            assert db.scalar(text("SELECT count(*) FROM command_receipt WHERE actor_id='m-t' "
+                                  "AND request_id='first'")) == 1
         command.downgrade(migration_config, "001")
         assert tables() == inputs
         with db_engine.connect() as db:
@@ -60,6 +104,7 @@ def test_upgrade_downgrade_and_rebuild(db_engine, migration_config):
             """))) == {
                 ("m-t", "import-1"), ("m-other", "first"), ("m-t", "different-request"),
                 ("m-t", "different-run"), ("m-t", "different-action"),
+                ("m-other", "create-1"), ("m-t", "other-result"), ("m-t", "other-action"),
             }
     finally:
         command.downgrade(migration_config, "base")
@@ -364,3 +409,90 @@ def test_mark_requires_run_and_answer_in_same_snapshot(db):
         candidate = None if outcome == "skip" else '{}'
         db.execute(text(change.format("outcome = :outcome, candidate = CAST(:candidate AS jsonb)")),
                    dict(run=run, outcome=outcome, candidate=candidate))
+
+
+DRAFT = """
+    INSERT INTO draft (work_id, snap_id, run_id, state)
+    VALUES ('m-w', :snap, :run, 'reviewing') RETURNING draft_id
+"""
+EVENT = """
+    INSERT INTO review_event (draft_id, actor_id, request_id, action, params, rev)
+    VALUES (:draft, 'm-t', 'create-1', 'create', '{}', 1)
+"""
+
+
+def test_draft_pointers_revision_and_publication(db):
+    snap = make_snapshot(db)
+    other = db.scalar(text(SNAPSHOT), dict(level="internal", dataset="dev"))
+    run = db.scalar(text(RUN), dict(snap=snap, request="first"))
+    rejected(db, ForeignKeyViolation, DRAFT, snap=other, run=run)
+    draft = db.scalar(text(DRAFT), dict(snap=snap, run=run))
+    db.execute(text("""
+        INSERT INTO assignment (work_id, class_id, course_code, title, teacher_id)
+        VALUES ('other', 'm-class', 'math', '另一作业', 'm-t')
+    """))
+    for pointer in ("active_draft_id", "current_release_id"):
+        rejected(db, ForeignKeyViolation,
+                 f"UPDATE assignment SET {pointer} = :draft WHERE work_id = 'other'", draft=draft)
+    change = "UPDATE draft SET {} WHERE draft_id = :draft"
+    for invalid in (
+        "state = 'unknown'", "rev = 0", "state = 'confirmed'", "confirmed_rev = 1",
+        "state = 'confirmed', confirmed_rev = 2", "release_no = 1", "class_report = '{}'",
+        "published_at = clock_timestamp()", "state = 'published', confirmed_rev = 1",
+        "base_draft_id = draft_id",
+    ):
+        rejected(db, CheckViolation, change.format(invalid), draft=draft)
+    publish = """state = 'published', confirmed_rev = 1, release_no = 1,
+                 class_report = '{}', published_at = clock_timestamp()"""
+    db.execute(text(change.format(publish)), dict(draft=draft))
+    second = db.scalar(text(DRAFT), dict(snap=snap, run=run))
+    rejected(db, UniqueViolation, change.format(publish), draft=second)
+    db.execute(text(change.format("base_draft_id = :base")), dict(base=draft, draft=second))
+    other_run = db.scalar(text(RUN), dict(snap=snap, request="next"))
+    rejected(db, ForeignKeyViolation, change.format("run_id = :run"), draft=second, run=other_run)
+
+
+def test_review_requires_same_run_marks_and_same_snapshot_reports(db):
+    snap = make_snapshot(db)
+    other = db.scalar(text(SNAPSHOT), dict(level="internal", dataset="dev"))
+    run = db.scalar(text(RUN), dict(snap=snap, request="first"))
+    other_run = db.scalar(text(RUN), dict(snap=snap, request="other"))
+    draft = db.scalar(text(DRAFT), dict(snap=snap, run=run))
+    item = """
+        INSERT INTO draft_item (draft_id, sub_id, point_id, run_id, score, public_basis)
+        VALUES (:draft, 'B', 'P', :run, 0, '答案有误') RETURNING item_rev, ok_rev, ever_adjusted
+    """
+    rejected(db, ForeignKeyViolation, item, draft=draft, run=run)
+    for batch in (snap, other):
+        db.execute(text(SUBMISSION), dict(snap=batch, sub="B", code="S", account="m-s"))
+    db.execute(text(POINT), dict(snap=snap, point="P", standard=1, maximum=1))
+    db.execute(text(ANSWER), dict(snap=snap, status="answered", raw="0", value=0, process=None))
+    db.execute(text("""
+        INSERT INTO mark (run_id, snap_id, sub_id, point_id, score, basis, outcome, trace)
+        VALUES (:run, :snap, 'B', 'P', 0, '答案有误', 'manual', '{}')
+    """), [dict(run=r, snap=snap) for r in (run, other_run)])
+    rejected(db, ForeignKeyViolation, item, draft=draft, run=other_run)
+    assert db.execute(text(item), dict(draft=draft, run=run)).one() == (1, None, False)
+    for invalid in ("score = -1", "score = 'NaN'", "score = 'Infinity'", "public_basis = ' '",
+                    "item_rev = 0", "ok_rev = 2"):
+        rejected(db, CheckViolation, f"UPDATE draft_item SET {invalid} WHERE draft_id = :draft",
+                 draft=draft)
+    report = """
+        INSERT INTO personal_report (draft_id, sub_id, snap_id, payload)
+        VALUES (:draft, :sub, :snap, '{}')
+    """
+    rejected(db, ForeignKeyViolation, report, draft=draft, snap=other, sub="B")
+    rejected(db, ForeignKeyViolation, report, draft=draft, snap=snap, sub="missing")
+    db.execute(text(report), dict(draft=draft, snap=snap, sub="B"))
+
+
+def test_event_rejects_duplicate_request_and_missing_edit_reason(db):
+    snap = make_snapshot(db)
+    run = db.scalar(text(RUN), dict(snap=snap, request="first"))
+    draft = db.scalar(text(DRAFT), dict(snap=snap, run=run))
+    db.execute(text(EVENT), dict(draft=draft))
+    rejected(db, UniqueViolation, EVENT, draft=db.scalar(text(DRAFT), dict(snap=snap, run=run)))
+    for invalid in ("action = 'edit'", "action = 'edit', reason = ' '", "action = 'replace'",
+                    "action = 'replace', related_draft_id = draft_id", "rev = 0", "params = 'null'"):
+        rejected(db, CheckViolation, f"UPDATE review_event SET {invalid} WHERE draft_id = :draft",
+                 draft=draft)

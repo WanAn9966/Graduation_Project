@@ -2,7 +2,7 @@
 
 教师可以从班级统计定位到一道错题，核对学生原答和评分依据，修订后发布个人反馈。学生可以查看自己的作答、错因和练习建议。
 
-当前有三个独立入口。**T07 作业服务**通过 FastAPI 访问 PostgreSQL，提供会话、作业查询、作答导入、快照持久化、只读试批和工作区恢复。单独的后台进程领取任务，核对过程证据，提交可追溯的初判与规则候选。**Python 判分内核**可从清单和原答计算真实结果。**四页交互原型 v0.3** 使用 Vue 3、ECharts、Lucide 和 Vite。默认打开 32 人模拟班，右上角可切换原始 3 人样例。每人 3 道题、4 个评分项。两个班级分别保留本次修改。分析轨迹使用预设结果回放。原型仍使用前端模拟数据，尚未与 Python 内核、数据库、真实身份和模型服务连接。
+当前有三个独立入口。**T09 作业服务**通过 FastAPI 访问 PostgreSQL，提供会话、作业查询、作答导入、快照持久化、只读试批和工作区恢复。单独的后台进程领取任务，核对过程证据，提交可追溯的初判与规则候选。教师可以建稿、修订、确认和检查发布条件。**Python 判分内核**可从清单和原答计算真实结果。**四页交互原型 v0.3** 使用 Vue 3、ECharts、Lucide 和 Vite。默认打开 32 人模拟班，右上角可切换原始 3 人样例。每人 3 道题、4 个评分项。两个班级分别保留本次修改。分析轨迹使用预设结果回放。原型仍使用前端模拟数据，尚未与 Python 内核、数据库、真实身份和模型服务连接。
 
 ![教师工作台](output/preview/home.png)
 
@@ -93,7 +93,7 @@ Invoke-RestMethod "$work/workspace?snap_id=$($saved.snap_id)" -WebSession $brows
 
 ## 试批、调度与追溯
 
-先按上节执行 `alembic upgrade head`，再启动 API。已运行过 001 的开发库可直接升级到 002，无需重新初始化账号。升级增加 `analysis_run` 和 `mark`，保留作答和历史快照。请勿对业务库降级，回退 002 会删除初判、运行和对应的启动收据。
+先按上节执行 `alembic upgrade head`，再启动 API。已运行过 001 的开发库可依次升级到 003，无需重新初始化账号。002 增加 `analysis_run` 和 `mark`，保留作答和历史快照。请勿对业务库降级，回退 002 会删除初判、运行和对应的启动收据。
 
 在另一个终端恢复同一数据库的私有 `ZHIXU_DATABASE_URL`，从仓库根目录启动单个[后台进程](backend/app/worker.py)。它不需要教师口令、签名密钥或导入配置。默认持续轮询，空队列每秒检查一次。添加 `--once` 可完成一次恢复检查并最多处理一项后退出。
 
@@ -166,7 +166,7 @@ $review.trace.events | Format-Table
 .\.venv\Scripts\python.exe -m pytest backend/tests/test_agent_contracts.py backend/tests/test_rules.py backend/tests/test_tools.py -q
 ```
 
-**升级。** 继续使用数据库迁移 002。部署时同时更新 API 和 worker，并保留规则包。T05 的 `full-v1` 旧任务仍按旧计划处理，历史初判不回填候选。需要新诊断时，用新的请求号对原快照运行 `full-v2`。T07 的离线辅助运行使用 `full-v3`，保留规则模式的既有请求和初判。真实调用、教师建稿和发布仍待接入。
+**升级。** 先执行 `alembic upgrade head`，迁移至 003。部署时同时更新 API 和 worker，并保留规则包。T05 的 `full-v1` 旧任务仍按旧计划处理，历史初判不回填候选。需要新诊断时，用新的请求号对原快照运行 `full-v2`。T07 的离线辅助运行使用 `full-v3`，保留规则模式的既有请求和初判。003 新增复核稿、明细、操作事件和个人报告表。降级会删除复核数据，仅在隔离测试库演练。
 
 ## 两轮决策与独立核验
 
@@ -254,6 +254,34 @@ $point.candidate | ConvertTo-Json -Depth 6
 在复核页直接选分或输入评语会暂存待修改内容。选择「核对并保存修订」填写内部理由，改分还需更新公开依据，确认整稿和发布前会检查未保存的修改。
 
 **统计口径**　未答项在作业中计零分，计算已答得分率时排除。某知识点全部未答时显示「证据不足」。
+
+## T08 模型网关故障演练
+
+在仓库根目录执行 `python -m ops.live_probe --simulate`。探针用 M01 合成材料检查两轮决策、超时、撤回、非法动作和熔断。预期输出为 7 个场景、8 次模拟调用、`live_calls=0`。可通过执行记录核对提示版本、工具观测和调用预算。模型故障时保留程序初判，交教师复核。
+
+当前仅提供本地模拟传输。D05 授权待定，默认执行或传入 `--live` 均拒绝出站并返回退出码 2。A11 真实调用待验。
+
+## T09 教师复核
+
+沿用上方 M01 三人样例的登录会话，在 W01 的正式运行成功后执行。示例为新稿的第一次修改，教师只改建议。
+
+```powershell
+$create = @{ request_id = [guid]::NewGuid().ToString(); run_id = $receipt.run_id } | ConvertTo-Json
+$draft = Invoke-RestMethod "$origin/api/works/W01/drafts" @post -Body $create
+$draftUrl = "$origin/api/drafts/$($draft.draft_id)"
+$edit = @{
+    request_id = [guid]::NewGuid().ToString()
+    expected_rev = $draft.rev
+    reason = "补充计算步骤"
+    advice = "先核对三个数的和。"
+} | ConvertTo-Json
+Invoke-RestMethod "$draftUrl/items/B02/Q1" -Method Patch -WebSession $browser -Headers $headers -ContentType "application/json" -Body $edit
+Invoke-RestMethod "$draftUrl/checks" -WebSession $browser
+```
+
+重新登录后用 `GET /api/works/W01/drafts/active` 恢复当前稿。用 `POST /api/drafts/{draft_id}/confirmations` 做单项、批量或整稿确认。每次新操作使用新的请求号，重试同一操作沿用原请求号和原请求体。遇到 409 时重新读取当前稿，核对他人修改后再提交。
+
+仅获改分权限的教师可修改分数，须同时填写公开依据和内部理由。改分或改建议后，本项和整稿需要重新确认。检查接口返回阻塞项，实际发布与学生查询后续由 T10 接入。四页原型仍独立运行。
 
 ## 原型开发与验证
 

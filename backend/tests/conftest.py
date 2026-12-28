@@ -225,6 +225,12 @@ def server(db_engine, auth_settings):
         yield build_app(db_engine, auth_settings, imports=read_profiles(BACKEND / "demo-imports.json"))
     finally:
         with db_engine.begin() as db:
+            db.execute(text("""UPDATE assignment SET active_draft_id=NULL,current_release_id=NULL
+                               WHERE work_id='W01'"""))
+            for table in ("personal_report", "review_event", "draft_item"):
+                db.execute(text(f"DELETE FROM {table} WHERE draft_id IN "
+                                "(SELECT draft_id FROM draft WHERE work_id='W01')"))
+            db.execute(text("DELETE FROM draft WHERE work_id='W01'"))
             db.execute(text("DELETE FROM mark WHERE run_id IN "
                             "(SELECT run_id FROM analysis_run WHERE work_id='W01')"))
             db.execute(text("DELETE FROM analysis_run WHERE work_id='W01'"))
