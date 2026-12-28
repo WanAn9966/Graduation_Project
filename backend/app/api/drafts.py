@@ -1,4 +1,4 @@
-"""Teacher-only review of a frozen run. Publication is a separate command."""
+"""Teacher-only review and explicit publication of a frozen run."""
 
 from typing import Annotated
 
@@ -9,6 +9,7 @@ from ..services.drafts import (
     AddressedChange, Change, Confirmation, CreateDraft, confirm, create_draft, current_review,
     edit_item, read_draft,
 )
+from ..services.publish import Publish, publish
 from .json_body import RawJson
 from .session import Actor, Database, get_actor, require_csrf
 
@@ -66,3 +67,8 @@ def review(draft_id: DraftId, actor: Teacher, db: Database, _: Csrf, body: RawJs
 @router.get("/drafts/{draft_id}/checks")
 def checks(draft_id: DraftId, actor: Teacher, db: Database) -> dict:
     return read_draft(actor, draft_id, db=db, checks=True)
+
+
+@router.post("/drafts/{draft_id}/publish", status_code=201, openapi_extra=_body(Publish))
+def release(draft_id: DraftId, actor: Teacher, db: Database, _: Csrf, body: RawJson) -> dict:
+    return publish(actor, draft_id, decode_record(body, Publish), db=db)

@@ -2,7 +2,7 @@
 
 教师可以从班级统计定位到一道错题，核对学生原答和评分依据，修订后发布个人反馈。学生可以查看自己的作答、错因和练习建议。
 
-当前有三个独立入口。**T09 作业服务**通过 FastAPI 访问 PostgreSQL，提供会话、作业查询、作答导入、快照持久化、只读试批和工作区恢复。单独的后台进程领取任务，核对过程证据，提交可追溯的初判与规则候选。教师可以建稿、修订、确认和检查发布条件。**Python 判分内核**可从清单和原答计算真实结果。**四页交互原型 v0.3** 使用 Vue 3、ECharts、Lucide 和 Vite。默认打开 32 人模拟班，右上角可切换原始 3 人样例。每人 3 道题、4 个评分项。两个班级分别保留本次修改。分析轨迹使用预设结果回放。原型仍使用前端模拟数据，尚未与 Python 内核、数据库、真实身份和模型服务连接。
+当前有三个独立入口。**T10 作业服务**通过 FastAPI 访问 PostgreSQL，提供会话、作业查询、作答导入、快照持久化、只读试批和工作区恢复。单独的后台进程领取任务，核对过程证据，提交可追溯的初判与规则候选。教师可以建稿、修订、确认、发布和更正。学生用本人账号查询已发布反馈。**Python 判分内核**可从清单和原答计算真实结果。**四页交互原型 v0.3** 使用 Vue 3、ECharts、Lucide 和 Vite。默认打开 32 人模拟班，右上角可切换原始 3 人样例。每人 3 道题、4 个评分项。两个班级分别保留本次修改。分析轨迹使用预设结果回放。原型仍使用前端模拟数据，尚未与 Python 内核、数据库、真实身份和模型服务连接。
 
 ![教师工作台](output/preview/home.png)
 
@@ -283,7 +283,37 @@ Invoke-RestMethod "$draftUrl/checks" -WebSession $browser
 
 重新登录后，`GET /api/works/W01/workspace` 在选定快照有活跃稿时返回 `active_draft` 摘要。用 `GET /api/works/W01/drafts/active` 恢复明细。用 `POST /api/drafts/{draft_id}/confirmations` 做单项、批量或整稿确认，成功响应的 `blockers` 列出该次确认后仍待处理的评分项。每次新操作使用新的请求号，重试同一操作沿用原请求号和原请求体。遇到 409 时重新读取当前稿，核对他人修改后再提交。
 
-对已答失分项，教师可提交 `diagnosis="unknown"` 明确标记无法归因，重开后通过 `diagnosis_unknown` 读取。旧稿可从已有修订事件恢复这一决定。仅获改分权限的教师可改分，须同时填写公开依据和内部理由。实际改分后，响应的 `impact` 按修改前、修改后列出该项分数、学生总分、班级总分和知识点得分。改分或改建议后，本项和整稿需要重新确认。正式发布与学生查询由 T10 接入。四页原型仍独立运行。
+对已答失分项，教师可提交 `diagnosis="unknown"` 明确标记无法归因，重开后通过 `diagnosis_unknown` 读取。旧稿可从已有修订事件恢复这一决定。仅获改分权限的教师可改分，须同时填写公开依据和内部理由。实际改分后，响应的 `impact` 按修改前、修改后列出该项分数、学生总分、班级总分和知识点得分。改分或改建议后，本项和整稿需要重新确认。
+
+## T10 报告发布与教师更正
+
+使用数据库版本 003。沿用上方教师会话，补齐失分和未答项的公开依据及建议，完成逐项确认后，再确认整稿。教师核对班级和个人预览后单独发布。
+
+| 操作 | 请求 | 成功结果 |
+|---|---|---|
+| 教师检查 | `GET /api/drafts/{draft_id}/checks` | `can_publish` 和阻塞项 |
+| 教师发布 | `POST /api/drafts/{draft_id}/publish` | 201，返回 `draft_id`、修订号、`release_no` 和发布时间等 |
+| 教师查看班报 | `GET /api/works/W01/published` | 当前发布号和班级统计。工作区的 `current_release` 提供版本摘要 |
+| 教师核对个人反馈 | `GET /api/works/W01/published/submissions/B02` | 与本人看到的内容一致。包含路径特殊字符的提交号可用 `/api/works/W01/published/submissions?sub_id=...` |
+| 学生查询 | `GET /api/me/reports/W01` | 由登录账号、班级、学号和当前发布快照定位，返回本人的逐题反馈与统计。无可见报告时返回 404 |
+
+已确认整稿后，在 PowerShell 7 的教师终端执行。发生断线时，使用同一个 `$publishBody` 重试最后一条命令。
+
+```powershell
+$checks = Invoke-RestMethod "$draftUrl/checks" -WebSession $browser
+if (-not $checks.can_publish) { throw "请先核对复核稿和确认状态" }
+$publishBody = @{
+    request_id = [guid]::NewGuid().ToString()
+    expected_rev = $checks.rev
+} | ConvertTo-Json
+$release = Invoke-RestMethod "$draftUrl/publish" @post -Body $publishBody
+```
+
+更正时向 `POST /api/works/W01/drafts` 提交新请求号和 `base_draft_id`，取值为当前发布收据的 `draft_id`。更正稿继承原快照、运行、有效分数、评语和曾改分标记。逐项及整稿确认重新开始。发布成功前学生继续查看上一版。若收到 409，重新获取工作区核对当前稿、修订号和发布号。
+
+发布事务同时保存班报、全部个人报告、操作事件、收据和版本指针。失败时整笔回滚。相同稿件和修订号重复发布返回原发布号，迟到请求不能切回旧版。个人反馈按公开字段生成，包含本人原答、评分依据和已确认的建议。教师内部理由、诊断候选、标准答案字段和模型日志仅供内部处理。
+
+运行 `python -m pytest backend/tests/test_publish.py backend/tests/test_publish_races.py backend/tests/test_report_access.py backend/tests/test_corrections.py -q`，使用独立 PostgreSQL 测试容器复现故障回滚、并发重试、跨班隔离和更正。四页原型继续使用本地模拟数据。
 
 ## 原型开发与验证
 

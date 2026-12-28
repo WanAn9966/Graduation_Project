@@ -27,6 +27,10 @@ Revision = Annotated[int, Field(gt=0, le=2147483647)]
 Note = Annotated[Text, StringConstraints(max_length=4000)]
 Score = Annotated[str, StringConstraints(pattern=r"^[0-9]+(?:\.[0-9]+)?$", max_length=256)]
 UNKNOWN_DIAGNOSIS = {"source": "teacher", "decision": "unknown"}
+_PUBLIC_FIELDS = (
+    "point_id", "question_id", "concept_id", "prompt", "status", "raw_value",
+    "process", "score", "max_score", "public_basis", "advice",
+)
 
 
 class Form(BaseModel):
@@ -38,13 +42,15 @@ class Request(Form):
 
 
 class CreateDraft(Request):
-    run_id: Number
+    run_id: Number | None = None
     replace_draft_id: Number | None = None
     expected_rev: Revision | None = None
     base_draft_id: Number | None = None
 
     @model_validator(mode="after")
     def source(self):
+        if self.run_id is None and self.base_draft_id is None:
+            raise ValueError("请指定运行或当前发布稿")
         if (self.replace_draft_id is None) != (self.expected_rev is None):
             raise ValueError("替换必须同时指定原稿和修订")
         if self.base_draft_id and self.replace_draft_id:
@@ -132,9 +138,11 @@ def _draft(db, actor, draft_id, *, write=False):
     # A receipt may contain the class report. Check its source even on a retry.
     query = """
         SELECT d.* FROM draft d JOIN snapshot s ON s.snap_id=d.snap_id AND s.work_id=d.work_id
+        JOIN analysis_run r ON r.run_id=d.run_id AND r.snap_id=d.snap_id AND r.work_id=d.work_id
         WHERE d.draft_id=:did AND d.work_id=:work AND s.dataset IN ('demo','dev')
           AND s.manifest->>'class_id'=:class_id
-        FOR SHARE OF s
+          AND r.purpose='official' AND r.state='succeeded' AND (r.mode<>'replay' OR s.dataset='demo')
+        FOR SHARE OF s, r
     """
     if write:
         query += " FOR UPDATE OF d"
@@ -164,6 +172,46 @@ def _source(db, actor, run_id, work_id):
     return source
 
 
+def current_base(db, work_id, base_draft_id, run_id, snap_id):
+    """Check the release pointer after the caller locks the assignment."""
+    base = db.execute(text("""
+        SELECT d.* FROM assignment a
+        JOIN draft d ON d.work_id=a.work_id AND d.draft_id=a.current_release_id
+        WHERE a.work_id=:work FOR SHARE OF d
+    """), dict(work=work_id)).one_or_none()
+    if base is None and base_draft_id is None:
+        return None
+    if (base is None or base.draft_id != base_draft_id or base.state != "published"
+            or run_id is not None and base.run_id != run_id
+            or snap_id is not None and base.snap_id != snap_id):
+        raise HTTPException(409, "更正须基于当前发布稿及其原运行和快照")
+    return base
+
+
+def personal_payloads(batch, items, report):
+    """Use the same public fields when publishing and checking a correction's source."""
+    people = report["by_student"]
+    if people.keys() != batch.students.keys():
+        raise HTTPException(409, "个人报告与提交清单不一致")
+    payloads = {sub: dict(report=metrics, items=[]) for sub, metrics in people.items()}
+    for (sub, _), item in items.items():
+        payloads[sub]["items"].append({field: item[field] for field in _PUBLIC_FIELDS})
+    return payloads
+
+
+def _correction_items(db, actor, base):
+    batch, items = _read_items(db, actor, base)
+    if _checks(base, items)["blockers"]:
+        raise HTTPException(409, "来源发布稿缺少已确认的反馈")
+    report = _report(batch, items)
+    frozen = db.execute(text("""
+        SELECT sub_id,payload FROM personal_report WHERE draft_id=:draft AND snap_id=:snap
+    """), dict(draft=base.draft_id, snap=base.snap_id))
+    if report != base.class_report or dict(frozen.all()) != personal_payloads(batch, items, report):
+        raise HTTPException(409, "来源评分或反馈与已发布报告不一致")
+    return items
+
+
 def create_draft(actor: Actor, request: CreateDraft, work_id: str, *, db: Connection) -> dict:
     action = "replace" if request.replace_draft_id else "create"
     cmd, params = _command(actor, request, action, [work_id], db)
@@ -173,9 +221,9 @@ def create_draft(actor: Actor, request: CreateDraft, work_id: str, *, db: Connec
         # Check snapshot visibility again even when returning the original receipt.
         _draft(db, actor, int(previous["draft_id"]))
         return previous
-    source = _source(db, actor, int(request.run_id), work_id)
-    if pointers.current_release_id is not None or request.base_draft_id:
-        raise HTTPException(409, "当前阶段只支持首次发布前的复核")
+    base_id = int(request.base_draft_id) if request.base_draft_id is not None else None
+    run_id = int(request.run_id) if request.run_id is not None else None
+    base = current_base(db, work_id, base_id, run_id, None)
     old = pointers.active_draft_id
     if old is not None:
         if str(old) != request.replace_draft_id:
@@ -189,24 +237,35 @@ def create_draft(actor: Actor, request: CreateDraft, work_id: str, *, db: Connec
             raise HTTPException(409, "旧稿已变化")
     elif request.replace_draft_id:
         raise HTTPException(409, "没有可替换的复核稿")
-    draft_id = db.scalar(text("""
-        INSERT INTO draft(work_id,snap_id,run_id,state)
-        VALUES (:work,:snap,:run,'reviewing') RETURNING draft_id
-    """), dict(work=work_id, snap=int(source["snap_id"]), run=int(request.run_id)))
     initial = []
-    for m in source["marks"]:
-        candidate = m["candidate"]
-        initial.append(dict(draft=draft_id, sub=m["sub_id"], point=m["point_id"], run=int(request.run_id),
-                            score=Decimal(m["score"]), basis=m["basis"],
-                            diagnosis=Jsonb(candidate) if candidate else None,
-                            advice=candidate["advice"] if candidate else None))
+    if base is None:
+        source = _source(db, actor, run_id, work_id)
+        snap_id = int(source["snap_id"])
+        for m in source["marks"]:
+            candidate = m["candidate"]
+            initial.append(dict(sub=m["sub_id"], point=m["point_id"], score=Decimal(m["score"]),
+                                basis=m["basis"], diagnosis=Jsonb(candidate) if candidate else None,
+                                advice=candidate["advice"] if candidate else None, adjusted=False))
+    else:
+        run_id, snap_id = base.run_id, base.snap_id
+        for (sub, point), item in _correction_items(db, actor, base).items():
+            diagnosis = UNKNOWN_DIAGNOSIS if item["diagnosis_unknown"] else item["diagnosis"]
+            initial.append(dict(sub=sub, point=point, score=Decimal(item["score"]),
+                                basis=item["public_basis"], diagnosis=Jsonb(diagnosis) if diagnosis else None,
+                                advice=item["advice"], adjusted=item["ever_adjusted"]))
+    draft_id = db.scalar(text("""
+        INSERT INTO draft(work_id,snap_id,run_id,state,base_draft_id)
+        VALUES (:work,:snap,:run,'reviewing',:base) RETURNING draft_id
+    """), dict(work=work_id, snap=snap_id, run=run_id, base=base_id))
     db.execute(text("""
-        INSERT INTO draft_item(draft_id,sub_id,point_id,run_id,score,public_basis,diagnosis,advice)
-        VALUES (:draft,:sub,:point,:run,:score,:basis,:diagnosis,:advice)
-    """), initial)
+        INSERT INTO draft_item(draft_id,sub_id,point_id,run_id,score,public_basis,diagnosis,advice,ever_adjusted)
+        VALUES (:draft,:sub,:point,:run,:score,:basis,:diagnosis,:advice,:adjusted)
+    """), [dict(row, draft=draft_id, run=run_id) for row in initial])
     db.execute(text("UPDATE assignment SET active_draft_id=:did WHERE work_id=:work"),
                dict(did=draft_id, work=work_id))
-    result = dict(draft_id=str(draft_id), run_id=request.run_id, rev=1, state="reviewing")
+    result = dict(draft_id=str(draft_id), run_id=str(run_id), rev=1, state="reviewing")
+    if base is not None:
+        result["base_draft_id"] = request.base_draft_id
     _event(db, cmd, params, draft_id, 1, after=result, old=old)
     cmd.record(db, 201, result)
     return result
@@ -346,6 +405,8 @@ def read_draft(actor, draft_id, *, db, checks=False):
     """), dict(did=draft_id)).mappings()
     return dict(draft_id=str(draft_id), work_id=row.work_id, run_id=str(row.run_id),
                 snap_id=str(row.snap_id), rev=row.rev, confirmed_rev=row.confirmed_rev, state=row.state,
+                base_draft_id=str(row.base_draft_id) if row.base_draft_id is not None else None,
+                release_no=row.release_no,
                 items=list(items.values()), report=report, checks=status,
                 events=[dict(e) for e in events])
 

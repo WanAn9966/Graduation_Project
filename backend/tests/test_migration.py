@@ -63,10 +63,12 @@ def test_upgrade_downgrade_and_rebuild(db_engine, migration_config):
                 dict(actor="m-t", request="other-result", action="create", draft=draft + 1),
                 dict(actor="m-t", request="other-action", action="publish", draft=draft),
             ])
-            # A successful no-op has a receipt but deliberately no edit event.
+            # Unchanged edits and repeat publications keep receipts without another event.
             db.execute(text("""
                 INSERT INTO command_receipt(actor_id,request_id,action,target,params_digest,http_status,result)
                 VALUES ('m-t','unchanged','edit','point','review-v1:local',200,
+                        jsonb_build_object('draft_id', CAST(:draft AS text))),
+                       ('m-t','publish-again','publish','m-w','review-v1:local',201,
                         jsonb_build_object('draft_id', CAST(:draft AS text)))
             """), dict(draft=draft))
         command.downgrade(migration_config, "002")

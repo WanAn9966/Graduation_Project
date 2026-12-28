@@ -112,10 +112,10 @@ def downgrade():
         WHERE c.actor_id = e.actor_id AND c.request_id = e.request_id AND c.action = e.action
           AND c.result->>'draft_id' = e.draft_id::text
     """)
-    # Unchanged edits have receipts for idempotence but no intervention event.
+    # Unchanged edits and repeat publications have receipts without another event.
     op.execute("""
         DELETE FROM command_receipt AS c USING draft AS d
-        WHERE c.action='edit' AND c.params_digest LIKE 'review-v1:%'
+        WHERE c.action IN ('edit', 'publish') AND c.params_digest LIKE 'review-v1:%'
           AND c.result->>'draft_id'=d.draft_id::text
     """)
     op.drop_table("personal_report")

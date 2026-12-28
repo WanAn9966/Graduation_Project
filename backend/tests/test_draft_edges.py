@@ -252,4 +252,7 @@ def test_openapi_documents_reviewer_fields_without_unresolved_refs(teacher, draf
         assert "$ref" not in str(schema)
         assert "expected_rev" in schema["required"]
         assert schema["additionalProperties"] is False
-    assert not any("/publish" in route for route in routes if "/drafts/" in route)
+    publish = routes["/api/drafts/{draft_id}/publish"]["post"]
+    command = publish["requestBody"]["content"]["application/json"]["schema"]
+    assert set(command["required"]) == {"request_id", "expected_rev"}
+    assert command["additionalProperties"] is False and "201" in publish["responses"]

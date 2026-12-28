@@ -9,6 +9,7 @@ from ..domain.imports import parse_command
 from ..services.access import Assignment, require_work, visible_works
 from ..services.drafts import DraftSummary, active_summary
 from ..services.imports import import_batch, matches_work
+from ..services.publish import current_release
 from ..services.runs import RunSummary, latest_run
 from ..services.snapshots import SnapshotReceipt, snapshot_summary
 from .json_body import RawJson
@@ -54,6 +55,7 @@ class Workspace(BaseModel):
     snapshot: SnapshotReceipt | None
     latest_run: RunSummary | None
     active_draft: DraftSummary | None = None
+    current_release: dict | None = None
     capabilities: dict[str, bool]
 
 
@@ -74,4 +76,7 @@ def workspace(work_id: str, actor: CurrentActor, db: Database, request: Request,
         draft = active_summary(db, work_id, int(snapshot.snap_id))
         if draft is not None:
             result.active_draft = draft
+    release = current_release(db, work_id, actor.class_id)
+    if release is not None:
+        result.current_release = release
     return result
