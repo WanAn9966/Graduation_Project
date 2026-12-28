@@ -133,7 +133,7 @@ onBeforeUnmount(()=>panel.value.close())
      <small v-else-if="replacing&&run?.state==='succeeded'">替换将归档原稿，按运行 {{run.run_id}} 的初判重新建稿，原稿的修订和确认不会带入。</small>
      <div class="actions">
       <button v-if="space.view" class="plain" @click="emit('show',false)">{{space.activeDraftId?'查看复核稿':space.draft?'查看发布结果':'查看分析结果'}}</button>
-      <button v-if="space.runView" class="plain" @click="emit('show',true)">查看最新初判</button>
+      <button v-if="space.runView" class="plain" @click="emit('show',true)">查看当前运行初判</button>
       <button v-if="!space.release&&run?.state==='succeeded'" :class="replacing?'plain':'solid'" :disabled="locked" @click="emit('draft')">{{replacing?'替换复核稿':'创建复核稿'}}</button>
       <button v-if="!replacing&&space.release?.snap_id===snap.snap_id" class="solid" :disabled="locked" @click="emit('correct')">创建更正稿</button>
      </div>

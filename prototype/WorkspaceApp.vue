@@ -13,7 +13,7 @@ import PublicReport from './PublicReport.vue'
 const Board=defineAsyncComponent(()=>import('./Board.vue'))
 
 const {api,actor,teacher,works,workId,space,busy,ready,error,message,trial,retry,restore,
-  login,logout,select,refresh,upload,preview,start,createDraft,fail}=useWorkspace()
+  login,logout,select,refresh,latest,upload,preview,start,createDraft,fail}=useWorkspace()
 const nav=[
   {key:'home',name:'工作台',icon:LayoutDashboard},
   {key:'board',name:'学情看板',icon:ChartColumn},
@@ -21,23 +21,26 @@ const nav=[
   {key:'student',name:'学习反馈',icon:BookOpen}
 ]
 const page=ref('home'),panel=ref(false),trace=ref(),head=ref(),trigger=ref()
+let panelOpener
 const selected=ref(null),kind=ref('all'),previewStudent=ref(null)
 const boardSelection=reactive({student:null,band:null})
 const filters=reactive({mode:'pending',question:'all',term:''})
 const showRun=ref(false),offline=ref(!navigator.onLine)
-const view=computed(()=>showRun.value && space.value?.runView?space.value.runView:space.value?.view)
+const viewingRun=computed(()=>showRun.value&&Boolean(space.value?.runView))
+const view=computed(()=>viewingRun.value?space.value.runView:space.value?.view)
+const viewScope=computed(()=>view.value?JSON.stringify([workId.value,space.value.snapshot.snap_id]):null)
 const pending=computed(()=>view.value?view.value.rows.filter(r=>!r.ok):[])
 const filtered=computed(()=>view.value?queueRows(view.value.rows,view.value.people,filters):[])
 const current=computed(()=>filtered.value.find(r=>r.id===selected.value)??filtered.value[0])
 const state=computed(()=>({
   published:space.value?.release?.snap_id===space.value?.snapshot?.snap_id && Boolean(space.value?.release),
   version:space.value?.release?.release_no,
-  locked:!showRun.value&&space.value?.draft?.state==='published',
-  initial:showRun.value||!space.value?.draft
+  locked:!viewingRun.value&&space.value?.draft?.state==='published',
+  initial:viewingRun.value||!space.value?.draft
 }))
 const edition=computed(()=>{
   const draft=space.value?.draft
-  if(!draft||showRun.value)return '运行 '+space.value.run.run_id+' · 初判'
+  if(!draft||viewingRun.value)return '运行 '+space.value.run.run_id+' · 初判'
   if(draft.state==='published')return '第 '+draft.release_no+' 版已发布'
   return '修订 '+draft.rev+(draft.state==='confirmed'?' · 已确认':' · 复核中')
 })
@@ -118,20 +121,33 @@ function next(){
   }
   go('review')
 }
+function openPanel(event){
+  panelOpener=event.currentTarget
+  panel.value=true
+}
 function closePanel(){
   panel.value=false
-  nextTick(()=>trigger.value?.focus())
+  nextTick(()=>(panelOpener?.isConnected?panelOpener:trigger.value)?.focus())
 }
 function showResult(initial){
   showRun.value=initial
-  closePanel()
+  panel.value=false
   go('home')
 }
 function showTrace(){
   if(current.value)trace.value.showModal()
 }
-watch(()=>space.value?.view,()=>{showRun.value=false})
-watch(view,reset)
+watch(viewScope,()=>{
+  showRun.value=false
+  reset(view.value)
+})
+watch(view,data=>{
+  if(!data)return
+  if(kind.value!=='all'&&!Object.hasOwn(data.catalog.concepts,kind.value))kind.value='all'
+  if(filters.question!=='all'&&!data.catalog.points.includes(filters.question))filters.question='all'
+  if(!data.rows.some(row=>row.id===selected.value))selected.value=null
+  if(!data.people.some(p=>p.student===previewStudent.value))previewStudent.value=data.people[0].student
+})
 watch(actor,user=>{
   panel.value=false
   if(user)route()
@@ -169,7 +185,7 @@ onBeforeUnmount(()=>{
    </button>
   </nav>
   <div class="toptools">
-   <button v-if="teacher" ref="trigger" class="manage" aria-haspopup="dialog" @click="panel=true"><FolderOpen/>作业管理</button>
+   <button v-if="teacher" ref="trigger" class="manage" aria-haspopup="dialog" @click="openPanel"><FolderOpen/>作业管理</button>
    <select v-else-if="works.length" :value="workId" aria-label="选择作业" @change="select($event.target.value)">
     <option v-for="w in works" :key="w.work_id" :value="w.work_id">{{w.title}}</option>
    </select>
@@ -192,7 +208,8 @@ onBeforeUnmount(()=>{
    <button class="solid" @click="select(workId,space.release.snap_id)">查看已发布反馈</button>
   </section>
   <PublicReport v-else-if="page==='student'" :api="api" :work-id="workId" :teacher="teacher" :person="person"
-   :visible="state.published" :people="view?.people" @choose="previewStudent=$event" @expired="fail"/>
+   :visible="state.published" :release-no="space?.release?.release_no" :people="view?.people"
+   @choose="previewStudent=$event" @expired="fail"/>
   <section v-else-if="!view" class="empty-work">
    <FileCheck2 class="empty-icon"/>
    <h1>{{work.title}}</h1>
@@ -203,7 +220,7 @@ onBeforeUnmount(()=>{
    <p v-else-if="space?.snapshot">已导入 {{space.snapshot.submissions}} 份作答，可先试批一个评分项，再分析全班。</p>
    <p v-else-if="space?.capabilities.can_import">还没有作答记录，请导入本次作业的作答包。</p>
    <p v-else>暂未配置导入清单，请联系课程负责人。</p>
-   <button class="solid" @click="panel=true">{{space?.snapshot?'查看作业与分析':space?.capabilities.can_import?'导入作答':'作业管理'}}<ArrowRight/></button>
+   <button class="solid" @click="openPanel">{{space?.snapshot?'查看作业与分析':space?.capabilities.can_import?'导入作答':'作业管理'}}<ArrowRight/></button>
   </section>
   <TeacherDesk v-else-if="page==='home'||page==='review'" connected :reviewing="page==='review'"
     :key="space.snapshot.snap_id" :state="state" :catalog="view.catalog" :people="view.people"
@@ -219,7 +236,7 @@ onBeforeUnmount(()=>{
     <p v-if="row.evidence" class="row-evidence">原文「{{row.evidence.quote}}」</p>
     <div class="feedback"><b>{{state.initial?'建议草案':'给学生的评语'}}</b><p>{{row.advice||'尚无评语'}}</p></div>
     <div class="action">
-     <button v-if="state.initial" class="solid" @click="panel=true">管理复核稿</button>
+     <button v-if="state.initial" class="solid" @click="openPanel">管理复核稿</button>
      <button v-else class="plain" @click="showTrace"><Workflow/>查看分析轨迹</button>
     </div>
    </template>
@@ -232,7 +249,8 @@ onBeforeUnmount(()=>{
  <ImportPanel v-if="panel&&teacher" :works="works" :work-id="workId" :space="space" :busy="busy"
    :error="error" :trial="trial" :message="message" :can-retry="!!retry" @close="closePanel"
    @select="select" @upload="upload" @preview="preview" @start="start" @draft="createDraft()"
-   @correct="createDraft(true)" @refresh="refresh" @retry="retry()" @snapshot="select(workId,$event)" @show="showResult"/>
+   @correct="createDraft(true)" @refresh="refresh" @retry="retry()"
+   @snapshot="$event===undefined?latest():select(workId,$event)" @show="showResult"/>
  <dialog ref="trace" class="dialog trace-detail" aria-labelledby="trace-heading" @click.self="trace.close()">
   <div v-if="current" class="dialog-body">
    <div class="between"><h2 id="trace-heading">分析轨迹</h2><button class="ic" aria-label="关闭" @click="trace.close()"><X/></button></div>

@@ -1,5 +1,5 @@
 <script setup>
-import {computed,ref,nextTick,onMounted} from 'vue'
+import {computed,ref,nextTick,onMounted,watch} from 'vue'
 import {ArrowRight,ArrowUpRight,ChevronRight,Inbox,X} from 'lucide-vue-next'
 import {percent} from './runtime/shapes.js'
 import {gradebook,meanScore,scoreShare} from './board-model.js'
@@ -25,6 +25,7 @@ function syncSelection(){
   emit('inspect',{student:student.value,band:band.value})
 }
 syncSelection()
+watch(()=>props.people,syncSelection)
 function filter(score){
   band.value=band.value===score?null:score
   syncSelection()
@@ -103,7 +104,8 @@ onMounted(()=>{
           :aria-label="studentLabel(p)+' '+catalog.labels[r.q]+' '+catalog.concepts[r.k]+' '+(r.blank?'未答':r.score+' / '+r.max+' 分')+' 查看作答'" @click="$emit('review',r.id,'all')">
          {{r.blank?'未答':r.score}}
         </button>
-        <button class="sum" @click="inspect(p)" :aria-pressed="student===p.student">
+        <button class="sum" @click="inspect(p)" :aria-pressed="student===p.student"
+          :aria-label="(kind==='all'?'总分 '+p.total:p.stat.rate===null?'证据不足':'已答得分 '+p.stat.total+' / '+p.stat.answeredMax)+'，查看 '+studentLabel(p)+' 详情'">
          <b v-if="kind==='all'">{{p.total}}</b>
          <b v-else-if="p.stat.rate!==null">{{p.stat.total}} / {{p.stat.answeredMax}}</b>
          <small v-else>证据不足</small>

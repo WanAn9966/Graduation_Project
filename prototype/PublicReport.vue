@@ -3,7 +3,7 @@ import {ref,watch,onBeforeUnmount} from 'vue'
 import {createSelection} from './runtime/workspace.js'
 import {requireData} from './runtime/shapes.js'
 
-const props=defineProps({api:Object,workId:String,teacher:Boolean,person:Object,people:Array,visible:Boolean})
+const props=defineProps({api:Object,workId:String,teacher:Boolean,person:Object,people:Array,visible:Boolean,releaseNo:Number})
 const emit=defineEmits(['choose','expired'])
 const selection=createSelection()
 const data=ref(null),error=ref(''),pending=ref(false)
@@ -19,7 +19,18 @@ async function load(){
   pending.value=true
   try{
     await selection.run(signal=>props.api.get(path,signal),report=>{
-      requireData(report.work_id===props.workId && report.report && Array.isArray(report.items),'反馈内容与作业不符')
+      requireData(report && report.work_id===props.workId && Number.isSafeInteger(report.release_no) &&
+        report.release_no>0,'反馈内容与作业不符')
+      const totals=report.report
+      const coverage=totals?.point_coverage
+      requireData(Array.isArray(coverage) && coverage.length===2 && coverage.every(Number.isSafeInteger) &&
+        coverage[0]>=0 && coverage[0]<=coverage[1] && typeof totals.earned==='string' &&
+        typeof totals.max_score==='string','反馈统计无效')
+      requireData(Array.isArray(report.items) && report.items.every(item=>item &&
+        typeof item.point_id==='string' && item.point_id && typeof item.prompt==='string' &&
+        typeof item.score==='string' && typeof item.max_score==='string' && typeof item.public_basis==='string' &&
+        (item.status==='blank'?item.raw_value===null:item.status==='answered' && typeof item.raw_value==='string')),
+        '反馈明细无效')
       data.value=report
       pending.value=false
     })
@@ -29,7 +40,7 @@ async function load(){
     else if(e.status!==404)error.value=e.message
   }
 }
-watch(()=>[props.workId,props.person?.subId,props.visible],load,{immediate:true})
+watch(()=>[props.workId,props.person?.subId,props.visible,props.releaseNo],load,{immediate:true})
 onBeforeUnmount(selection.cancel)
 </script>
 <template>

@@ -94,9 +94,11 @@ test('教师切换作业后，延迟送达的旧作业不得覆盖当前工作�
 
 
 test('同一快照有复核稿时可以查看新运行，稿件保持原来的分数',async()=>{
+  const full={...metrics,earned:'2',lost:'0',rate:'100.0'}
+  const fullReport={...full,by_concept:{all:full}}
   const newer={...draft,run_id:'23',state:'succeeded',done:2,total:2,
-    marks:draft.items.map(i=>({...i,score:'1'})),
-    report:{...draft.report,earned:'2',by_student:{'01':{...report,earned:'2'}}}}
+    marks:draft.items.map(i=>({...i,score:'1',candidate:null})),
+    report:{...fullReport,by_student:{'01':fullReport}}}
   delete newer.draft_id
   const values=new Map([
     ['/works/W/workspace',{work,snapshot:{snap_id:inputs.snap_id,work_id:'W',points:2,submissions:1,answers:2},

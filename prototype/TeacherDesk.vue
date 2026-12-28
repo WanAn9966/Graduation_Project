@@ -14,7 +14,7 @@ const current=computed(()=>props.list.length?props.active:null)
 const pointer=computed(()=>props.list.findIndex(r=>r.id===props.active.id))
 const personMap=computed(()=>new Map(props.people.map(p=>[p.student,p])))
 const pupil=computed(()=>current.value&&personMap.value.get(current.value.student))
-const mobileList=ref(false),ledger=ref(false),queue=ref(),decision=ref()
+const mobileList=ref(false),ledger=ref(false),queue=ref(),queueSearch=ref(),decision=ref()
 const modes=[['pending','待复核'],['done','已确认'],['all','全部']]
 const counts=computed(()=>({pending:props.pending.length,done:props.stat.points-props.pending.length,all:props.stat.points}))
 function pointName(q){
@@ -38,9 +38,14 @@ function reveal(section){
  section.scrollIntoView({block:'start'})
 }
 function key(e){
- if(document.querySelector('dialog[open],.pop')||e.altKey||e.metaKey||e.ctrlKey||e.target.closest('input,textarea,select,[contenteditable]'))return
+ if(document.querySelector('dialog[open],.pop')||e.altKey||e.metaKey||e.ctrlKey||e.isComposing)return
+ if(e.key==='Escape'&&mobileList.value){
+  e.preventDefault()
+  mobileList.value=false
+  return
+ }
+ if(e.target.closest('input,textarea,select,[contenteditable]'))return
  if(e.key==='Enter'&&e.repeat){e.preventDefault();return}
- if(e.key==='Escape')mobileList.value=false
  if(ledger.value||!current.value)return
  if(e.target!==document.body&&e.target.tagName!=='MAIN'&&!e.target.closest('.person'))return
  if(e.key==='ArrowDown'||e.key==='ArrowUp'){
@@ -67,8 +72,10 @@ function keepVisible(){
 }
 watch([()=>current.value?.id,()=>props.filters.mode,()=>props.filters.question,()=>props.filters.term,mobileList],()=>nextTick(keepVisible))
 watch(mobileList,show=>nextTick(()=>{
- if(show)queue.value?.querySelector('.is-active')?.focus({preventScroll:true})
- else if(compact?.matches)document.querySelector('.desk .paperbar .compact,.desk .finished .compact')?.focus({preventScroll:true})
+ if(show){
+  const target=queue.value?.querySelector('.is-active')??queueSearch.value
+  target?.focus({preventScroll:true})
+ }else if(compact?.matches)document.querySelector('.desk .paperbar .compact,.desk .finished .compact')?.focus({preventScroll:true})
 }))
 watch(()=>props.reviewing,()=>{ledger.value=false;mobileList.value=false})
 let compact
@@ -95,7 +102,7 @@ onBeforeUnmount(()=>{
     </select><ChevronDown/></label>
     <button aria-label="关闭队列" class="compact" @click="mobileList=false"><X/></button>
    </div>
-   <label class="search"><Search/><input :value="filters.term" @input="filter({term:$event.target.value})" type="search" :placeholder="connected?'搜索学生代号、题号或错因':'搜索学生、学号或错因'" aria-label="搜索复核队列"></label>
+   <label class="search"><Search/><input ref="queueSearch" :value="filters.term" @input="filter({term:$event.target.value})" type="search" :placeholder="connected?'搜索学生代号、题号或错因':'搜索学生、学号或错因'" aria-label="搜索复核队列"></label>
    <div class="list-tabs">
     <button v-for="[key,name] in modes" :key="key" :aria-pressed="filters.mode===key" :class="{active:filters.mode===key}" @click="filter({mode:key})">{{name}} <b>{{counts[key]}}</b></button>
    </div>

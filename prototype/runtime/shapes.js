@@ -51,15 +51,35 @@ function coverage(pair){
   return pair
 }
 
-function metrics(data){
+function matchesSum(total,a,b){
+  const parts=[total,a,b].map(value=>value.split('.'))
+  const places=Math.max(...parts.map(([,fraction=''])=>fraction.length))
+  const [sum,first,second]=parts.map(([whole,fraction=''])=>BigInt(whole+fraction.padEnd(places,'0')))
+  return sum===first+second
+}
+
+function metrics(data,rows){
   requireData(data && typeof data==='object','缺少统计结果')
   const [answered,points]=coverage(data.point_coverage)
-  const [people]=coverage(data.people_coverage)
-  const answeredMax=decimal(data.answered_max)
-  const rate=data.rate===null?null:Number(decimal(data.rate))
-  requireData((rate===null)===(answeredMax==='0') && (rate===null||Number.isFinite(rate)&&rate<=100),'已答得分率无效')
-  return {total:decimal(data.earned),max:decimal(data.max_score),lost:decimal(data.lost),
-    blankMax:decimal(data.blank_max),answeredMax,rate,answered,points,people}
+  const [people,submitted]=coverage(data.people_coverage)
+  const answeredRows=rows.filter(row=>!row.blank)
+  requireData(points===rows.length && answered===answeredRows.length &&
+    submitted===new Set(rows.map(row=>row.subId)).size &&
+    people===new Set(answeredRows.map(row=>row.subId)).size,'统计覆盖范围与作答不符')
+  const total=decimal(data.earned),max=decimal(data.max_score)
+  const lost=decimal(data.lost),blankMax=decimal(data.blank_max),answeredMax=decimal(data.answered_max)
+  requireData(max!=='0' && matchesSum(max,answeredMax,blankMax) &&
+    matchesSum(answeredMax,total,lost) && (answered===0)===(answeredMax==='0') &&
+    (answered===points)===(blankMax==='0'),'统计分值无效')
+  const rate=data.rate===null?null:decimal(data.rate)
+  requireData((rate===null)===(answeredMax==='0') &&
+    (rate===null||/^\d+(?:\.\d)?$/.test(rate)&&compareScore(rate,'100')<=0),'已答得分率无效')
+  return {total,max,lost,blankMax,answeredMax,rate:rate===null?null:Number(rate),answered,points,people}
+}
+
+function requireReportKeys(data,keys){
+  requireData(data && typeof data==='object' && !Array.isArray(data) &&
+    Object.keys(data).length===keys.length && keys.every(key=>Object.hasOwn(data,key)),'统计分组与快照不符')
 }
 
 const causeNames={calculation_mismatch:'计算结果不符',mean_for_median:'混用均值与中位数'}
@@ -115,6 +135,8 @@ function projectRow(point,student,answer,item,isDraft){
   const original=isDraft?decimal(item.initial_score):score
   const blank=answer.status==='blank'
   const cause=isDraft?item.diagnosis:item.candidate
+  requireData(cause===null || (cause && typeof cause==='object' &&
+    typeof cause.category==='string' && Object.hasOwn(causeNames,cause.category)),'评分错因类别无效')
   requireData(compareScore(score,max)<=0 && compareScore(original,max)<=0 &&
     (!blank||score==='0'&&original==='0') && typeof item.basis==='string' &&
     typeof item.trace?.stop==='string','初判、分数或轨迹无效')
@@ -127,7 +149,7 @@ function projectRow(point,student,answer,item,isDraft){
     id:pairKey(student.sub_id,point.point_id),subId:student.sub_id,pointId:point.point_id,
     q:'p:'+point.point_id,k:'k:'+point.concept_id,student:student.student_code,
     blank,value:answer.raw_value,process:answer.process,standard:point.standard,original,max,score,
-    cause:cause?causeNames[cause.category]:'',evidence:cause?.evidence,
+    cause:cause===null?'':causeNames[cause.category],evidence:cause?.evidence,
     publicBasis:isDraft?item.public_basis:item.basis,advice:isDraft?item.advice:item.candidate?.advice,
     trace:item.trace,outcome:item.outcome,ok:isDraft && item.ok_rev===item.item_rev,
     changed:isDraft && item.item_rev>1,everAdjusted:isDraft && item.ever_adjusted
@@ -138,10 +160,9 @@ export function projectReview(work,inputs,source){
   requireData(source.work_id===work.work_id && source.snap_id===inputs.snap_id,'结果来自其他快照')
   const isDraft=Object.hasOwn(source,'draft_id')
   const report=source.report
-  const stat=metrics(report)
   const answers=indexRows(inputs.answers)
   const results=indexRows(isDraft?source.items:source.marks)
-  requireData(answers.size===results.size && stat.points===answers.size,'作答和评分数量不符')
+  requireData(answers.size===results.size,'作答和评分数量不符')
   // Prefix UI keys so an imported identifier such as "all" cannot select the filter sentinel.
   const pointKeys=inputs.points.map(p=>'p:'+p.point_id)
   const conceptIds=[...new Set(inputs.points.map(p=>p.concept_id))]
@@ -151,18 +172,24 @@ export function projectReview(work,inputs,source){
     exercises:Object.fromEntries(inputs.points.map(p=>['p:'+p.point_id,p.prompt])),
     labels:Object.fromEntries(inputs.points.map(p=>['p:'+p.point_id,p.point_id]))
   }
-  function conceptsFor(data){
-    return Object.fromEntries(conceptIds.map(k=>['k:'+k,metrics(data.by_concept?.[k])]))
+  function conceptsFor(data,rows){
+    requireReportKeys(data.by_concept,conceptIds)
+    const groups=new Map(conceptIds.map(k=>['k:'+k,[]]))
+    for(const row of rows)groups.get(row.k).push(row)
+    return Object.fromEntries(conceptIds.map(k=>['k:'+k,metrics(data.by_concept[k],groups.get('k:'+k))]))
   }
-  const conceptStats=Object.entries(conceptsFor(report)).map(([k,values])=>({k,name:catalog.concepts[k],...values}))
+  requireReportKeys(report?.by_student,inputs.submissions.map(s=>s.sub_id))
   const people=inputs.submissions.map((student,n)=>{
-    const personal=report.by_student?.[student.sub_id]
+    const personal=report.by_student[student.sub_id]
     const rows=inputs.points.map(point=>{
       const key=pairKey(student.sub_id,point.point_id)
       return projectRow(point,student,answers.get(key),results.get(key),isDraft)
     })
     return {n,name:student.student_code,student:student.student_code,subId:student.sub_id,rows,
-      stat:metrics(personal),byConcept:conceptsFor(personal)}
+      stat:metrics(personal,rows),byConcept:conceptsFor(personal,rows)}
   })
-  return {catalog,stat,conceptStats,people,rows:people.flatMap(p=>p.rows)}
+  const rows=people.flatMap(p=>p.rows)
+  const stat=metrics(report,rows)
+  const conceptStats=Object.entries(conceptsFor(report,rows)).map(([k,values])=>({k,name:catalog.concepts[k],...values}))
+  return {catalog,stat,conceptStats,people,rows}
 }

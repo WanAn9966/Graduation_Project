@@ -14,7 +14,7 @@ export function createSelection(){
     current=request
     try{
       const result=await load(request.signal)
-      if(!request.signal.aborted)await apply(result,request.signal)
+      if(!request.signal.aborted)return await apply(result,request.signal)
     }catch(error){
       if(!request.signal.aborted)throw error
     }
@@ -59,22 +59,39 @@ export async function followRun(transport,id,{onStep,signal,interval=1000}){
   }
 }
 
-export async function loadWorkspace(transport,workId,{snapId,signal}={}){
+async function readSelection(transport,path,signal,selection){
+  try{
+    return await transport.get(path,signal)
+  }catch(error){
+    if(error.status===404&&selection)error.missingSelection=selection
+    throw error
+  }
+}
+
+export async function loadWorkspace(transport,workId,{snapId,runSelection,signal}={}){
   const base=pathFor(workId)
   const query=snapId===undefined?'':'?snap_id='+encodeURIComponent(identifier(snapId))
-  const data=await transport.get(base+'/workspace'+query,signal)
-  const {work,snapshot,capabilities,latest_run:run,active_draft:active,current_release:release}=data
+  const data=await readSelection(transport,base+'/workspace'+query,signal,snapId===undefined?null:'snapshot')
+  const {work,snapshot,capabilities,latest_run:latestRun,active_draft:active,current_release:release}=data
   requireData(work?.work_id===workId && work.title && work.course_code && work.class_id &&
     typeof capabilities?.can_import==='boolean' && typeof capabilities.can_adjust==='boolean' &&
-    snapshot!==undefined && run!==undefined,'缺少作业或权限信息')
-  const state={work,snapshot,capabilities,run,release,historical:snapId!==undefined,canSwitchIdentity:false,
+    snapshot!==undefined && latestRun!==undefined,'缺少作业或权限信息')
+  const state={work,snapshot,capabilities,run:latestRun,release,historical:snapId!==undefined,canSwitchIdentity:false,
     activeDraftId:active?identifier(active.draft_id):null,view:null,points:[]}
   if(snapshot===null){
-    requireData(!snapId && run===null && !active && !release,'空作业仍引用历史结果')
+    requireData(!snapId && latestRun===null && !active && !release,'空作业仍引用历史结果')
     return state
   }
   const sid=identifier(snapshot.snap_id)
   requireData(snapshot.work_id===workId && (snapId===undefined||sid===snapId),'快照不匹配')
+  let details
+  if(runSelection?.snapId===sid && runSelection.runId!==latestRun?.run_id){
+    const id=identifier(runSelection.runId)
+    details=checkRun(await readSelection(transport,'/runs/'+encodeURIComponent(id),signal,'run'))
+    requireData(details.run_id===id && details.work_id===workId,'运行与作业不符')
+    state.run=details
+  }
+  const run=state.run
   if(run)requireData(checkRun(run).snap_id===sid,'运行与快照不符')
   const inputs=await transport.get('/snapshots/'+encodeURIComponent(sid)+'/review-inputs',signal)
   validateInputs(work,snapshot,inputs)
@@ -90,7 +107,7 @@ export async function loadWorkspace(transport,workId,{snapId,signal}={}){
     state.view=projectReview(work,inputs,source)
   }
   if(run?.state==='succeeded' && run.run_id!==selected?.run_id){
-    const source=await transport.get('/runs/'+encodeURIComponent(run.run_id),signal)
+    const source=details??await transport.get('/runs/'+encodeURIComponent(run.run_id),signal)
     requireData(source.run_id===run.run_id && source.state==='succeeded','运行状态不符')
     state.run=source
     const initial=projectReview(work,inputs,source)
