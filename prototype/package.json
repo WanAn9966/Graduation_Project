@@ -3,9 +3,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "vite --mode demo",
+    "dev:app": "vite --mode app",
     "test": "node --test",
-    "build": "vite build"
+    "build": "vite build --mode demo",
+    "build:server": "vite build --mode app"
   },
   "dependencies": {
     "vue": "3.5.22",

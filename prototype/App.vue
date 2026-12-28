@@ -6,7 +6,8 @@ import {
  UserRound, GraduationCap
 } from 'lucide-vue-next'
 import {summary,normal,concepts,points,label,confirmOne,bulk,edit,approve,release,correct,percent} from './model.js'
-import {classroom} from './classroom.js'
+import {catalog,classroom,demoPeople,demoStats} from './runtime/demo.js'
+import Review from './Review.vue'
 import {queueRows,stepFrom,publishedFor} from './workflow.js'
 import StatsBars from './StatsBars.vue'
 import Board from './Board.vue'
@@ -18,7 +19,8 @@ const notes=reactive({3:{},32:{}})
 const size=ref(32)
 const state=computed(()=>classes[size.value])
 const buffers=computed(()=>notes[size.value])
-const people=computed(()=>state.value.roster.map(p=>({...p,rows:state.value.rows.filter(r=>r.student===p.student)})))
+const people=computed(()=>demoPeople(state.value))
+const conceptStats=computed(()=>demoStats(state.value.rows))
 const nav=[
  {key:'home',name:'教师工作台',short:'工作台',icon:LayoutDashboard},
  {key:'board',name:'学情看板',short:'学情看板',icon:ChartColumn},
@@ -280,9 +282,15 @@ const traceSteps=computed(()=>{
    :state="state" :people="people" :list="filtered" :active="selectedRow" :pending="pending" :normal-count="normalRows.length"
    :filters="filters" :stat="stat" :edition="edition" :step-label="stepLabel" :buffers="buffers"
    @review-current="navigate('review')" @filter="setFilters" @choose="selected=$event" @review="review" @board="board" @student="studentView"
-   @edit="changeScore" @bulk="startBulk" @accept="accept" @next="nextAction" @open="open"
-   @buffer="v=>buffers[selected]=v" @discard="delete buffers[selected]"/>
-  <Board v-else-if="page==='board'" :key="'board'+size" :rows="state.rows" :people="people" :pending-count="pending.length"
+   :catalog="catalog" :concept-stats="conceptStats" @bulk="startBulk" @accept="accept" @next="nextAction" @open="open">
+   <template #review="{row,hasNext}">
+    <Review :key="row.id" :row="row" :state="state" :has-next="hasNext" :normal-count="normalRows.length"
+     :draft="buffers[row.id]" :edition="edition" :step-label="stepLabel" @edit="changeScore" @accept="accept"
+     @next="nextAction" @bulk="startBulk" @buffer="v=>buffers[row.id]=v" @discard="delete buffers[row.id]"/>
+   </template>
+  </TeacherDesk>
+  <Board v-else-if="page==='board'" :key="'board'+size" :people="people" :pending-count="pending.length"
+   :catalog="catalog" :concept-stats="conceptStats" :stat="stat"
    :edition="edition" :step-label="stepLabel" :restore="boardSelection" @inspect="Object.assign(boardSelection,$event)"
    v-model:kind="kind" @review="review" @next="nextAction"/>
   <Student v-else :key="size+'-'+student+'-'+state.version" :student="student" :name="people.find(p=>p.student===student).name" :rows="currentResults" :version="state.version"/>
@@ -358,7 +366,7 @@ const traceSteps=computed(()=>{
     <template v-else-if="modal==='approve'||modal==='publish'">
       <p>描述统计　C01 班　·　第 {{revision}} 版　修订 {{state.rev}}</p>
       <div class="modal-stats"><b>班级 {{scoreChange()}} / {{stat.max}} 分</b><span>已确认 {{confirmed}} / {{stat.points}} 项</span></div>
-      <StatsBars :rows="state.rows" readonly/>
+      <StatsBars :data="conceptStats" readonly/>
       <div class="event" v-for="r in editsInDraft" :key="r.id">
         <b>{{r.student}} · {{label(r.q)}}　{{scoreChange(r.id)}} / {{r.max}} 分</b><p>个人总分　{{scoreChange(r.student)}} / 10 分（草稿）</p>
         <p>{{r.publicBasis}}</p><p v-if="r.cause">{{r.cause}}</p><p>{{r.advice}}</p>

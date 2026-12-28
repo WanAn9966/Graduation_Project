@@ -2,7 +2,9 @@
 
 教师可以从班级统计定位到一道错题，核对学生原答和评分依据，修订后发布个人反馈。学生可以查看自己的作答、错因和练习建议。
 
-当前有三个独立入口。**T10 作业服务**通过 FastAPI 访问 PostgreSQL，提供会话、作业查询、作答导入、快照持久化、只读试批和工作区恢复。单独的后台进程领取任务，核对过程证据，提交可追溯的初判与规则候选。教师可以建稿、修订、确认、发布和更正。学生用本人账号查询已发布反馈。**Python 判分内核**可从清单和原答计算真实结果。**四页交互原型 v0.3** 使用 Vue 3、ECharts、Lucide 和 Vite。默认打开 32 人模拟班，右上角可切换原始 3 人样例。每人 3 道题、4 个评分项。两个班级分别保留本次修改。分析轨迹使用预设结果回放。原型仍使用前端模拟数据，尚未与 Python 内核、数据库、真实身份和模型服务连接。
+**T11 教师工作区**使用 Vue 3、FastAPI 和 PostgreSQL。教师登录后可导入作答、试批、查看后台分析、检查证据、建稿，并从学情看板下钻到原答。复核页可只读核对当前结果，学生按本人账号读取已发布反馈。正式页面的改分、确认和发布操作按 T12 接入。Python 判分内核还可独立运行。
+
+[离线四页演示](output/preview/index.html) 使用 32 人模拟班或 3 人样例，可切换模拟身份、演练改分和发布。正式版和演示版分别构建。
 
 ![教师工作台](output/preview/home.png)
 
@@ -26,7 +28,18 @@ $sample = "docs/superpowers/specs/examples/descriptive-statistics"
 
 ## 启动作业服务
 
-在仓库根目录用 PowerShell 配置上面的虚拟环境。需要 Docker 引擎和 PostgreSQL 16 镜像。开发库仅监听本机，以下示例使用 55432 端口。本地 API 已支持教师发起后台分析。线上部署、获准模型实调和正式发布仍待接入。
+在仓库根目录用 PowerShell 配置上面的虚拟环境。需要 Docker 引擎和 PostgreSQL 16 镜像。开发库仅监听本机，以下示例使用 55432 端口。本地演练使用合成数据。授权前模型保持关闭或使用受限离线回放。
+
+### 构建教师工作区
+
+使用 Node.js 22 和仓库中的锁文件，在启动 API 前执行以下命令。
+
+```powershell
+npm.cmd --prefix prototype ci
+npm.cmd --prefix prototype run build:server
+```
+
+该命令生成 `prototype/dist`。API 启动时检测到该目录下的 `index.html` 后，在同一地址提供页面和接口。首次构建前已启动服务时，请重启 API。
 
 ### 第一次初始化
 
@@ -61,6 +74,18 @@ $env:ZHIXU_IMPORTS_FILE = (Resolve-Path -LiteralPath "backend/demo-imports.json"
 - [本地接口说明](http://127.0.0.1:8000/docs)只提供接口规格。登录使用同一个支持 Cookie 的客户端，先 GET `/api/session`，匿名时以 401 返回预登录 Cookie 和 `csrf_token`。POST 同一路径并提交 JSON 字段 `user_id`、`password`。所有写请求携带与配置完全一致的 `Origin` 及 `X-CSRF-Token`，登录后使用返回的新令牌。
 - 登录后 GET `/api/works` 查看作业清单，GET `/api/works/W01` 查看一份作业的基本信息。无权查看的对象返回 404。DELETE `/api/session` 注销该账号的全部会话，返回 204。切换账号先退出。默认一小时有效，线上只允许 HTTPS，本机回环地址可用 HTTP。
 - 用 `docker compose stop db` 停止本地数据库并保留数据卷。不要用开发库练习回退迁移。
+
+### 用浏览器完成一次分析
+
+在另一个终端使用同一数据库的私有 `ZHIXU_DATABASE_URL`，从仓库根目录启动一个后台进程 `.\.venv\Scripts\python.exe -m backend.app.worker`。打开[教师工作区](http://127.0.0.1:8000/)，使用初始化时为 T01 设置的口令登录。
+
+1. 打开「作业管理」，选择 W01，导入[三人模拟作答包](docs/superpowers/specs/examples/descriptive-statistics/answers.json)。上传文件须为原始作答 JSON。服务端根据作业选择独立清单，重复字段和缺项会返回错误。
+2. 选择 S02 的 Q1 并点「试批此项」。结果为 0/2，试批不保存。选择「仅规则」或在演示快照上选择「离线模拟回放」，再点「开始全班分析」。排队中可检查后台进程是否启动。
+3. 分析完成后查看初判或创建复核稿。M01 班级总分为 18/30，已答得分率为 18/22。在看板点击分数筛选名单，点击矩阵单元格回到该生该项原答。点「分析轨迹」查看实际决策、取证次数和停止原因。
+4. 导入新快照后可通过作业管理打开旧稿或发布来源。重新运行生成的初判可单独查看。替换首发前的草稿需核对原稿，新建更正稿沿用发布来源。导入、运行和建稿遇到响应丢失时用「重试上次操作」复用原请求号。
+5. 未配置展示姓名时，页面显示学生代号。教师明细由 `GET /api/snapshots/{snap_id}/review-inputs` 按快照顺序返回。学生入口只查本人已发布的数据。
+
+本地热更新使用 `npm.cmd --prefix prototype run dev:app`。将 API 的 `ZHIXU_ORIGIN` 设置为浏览器实际打开的 Vite 地址，`/api` 由 Vite 代理至 `127.0.0.1:8000`。离线演示沿用 `npm.cmd --prefix prototype run build` 和 `npm.cmd --prefix prototype run dev`。
 
 ## 导入作答与恢复工作区
 

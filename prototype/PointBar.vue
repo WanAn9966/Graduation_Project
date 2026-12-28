@@ -4,6 +4,7 @@ import { init, use } from 'echarts/core'
 import { BarChart } from 'echarts/charts'
 import { GridComponent } from 'echarts/components'
 import { SVGRenderer } from 'echarts/renderers'
+import { scoreShare } from './board-model.js'
 use([BarChart, GridComponent, SVGRenderer])
 const props=defineProps({stat:Object})
 const el=ref()
@@ -14,11 +15,11 @@ function draw(){
  chart.setOption({
    animation:false,
    grid:{left:0,right:0,top:0,bottom:0},
-   xAxis:{type:'value',show:false,max:s.max},
+   xAxis:{type:'value',show:false,max:1},
    yAxis:{type:'category',show:false,data:[s.name]},
    series:parts.map(([n,color])=>({
      type:'bar',barWidth:'100%',stack:'points',silent:true,
-     data:[n],itemStyle:{color}
+     data:[scoreShare(n,s.max)],itemStyle:{color}
    }))
  })
 }

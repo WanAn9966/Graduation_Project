@@ -1,6 +1,9 @@
 import manifest from '../docs/superpowers/specs/examples/descriptive-statistics/manifest.json' with {type:'json'}
 import answers from '../docs/superpowers/specs/examples/descriptive-statistics/answers.json' with {type:'json'}
 
+import {decimalKey,normal} from './runtime/shapes.js'
+export {decimalKey,summary,normal,percent,label} from './runtime/shapes.js'
+
 export const concepts=manifest.concepts
 export const students=manifest.roster
 export const points=manifest.points.map(p=>p.point_id)
@@ -17,17 +20,6 @@ const advice={
   Q3b:'四个数已经按大小排列，取中间两个数 3 和 8，再求它们的平均数。'
 }
 
-// 与 numeric-v1 一样，只规范比较用的副本，保留原答中的小数位。
-export function decimalKey(raw){
-  if(typeof raw!=='string'||!/^[-+]?[0-9]+(?:\.[0-9]+)?$/.test(raw))return null
-  const [whole,fraction='']=raw.replace(/^[+-]/,'').split('.')
-  const integer=whole.replace(/^0+(?=[0-9])/,'')
-  let end=fraction.length
-  while(end&&fraction[end-1]==='0')end--
-  const digits=fraction.slice(0,end)
-  const negative=raw.startsWith('-')&&(integer!=='0'||digits.length>0)
-  return (negative?'-':'')+integer+(digits?'.'+digits:'')
-}
 
 export function original(s,a){
   const p=manifest.points.find(p=>p.point_id===a.point_id)
@@ -53,18 +45,6 @@ export function demo(fresh=false){
   return {rows,published:fresh?null:rows.map(r=>({...r,ok:true})),version:fresh?0:1,rev:1,approved:false,locked:false,history:[]}
 }
 
-export function summary(rows){
-  const done=rows.filter(r=>!r.blank)
-  const max=rows.reduce((v,r)=>v+r.max,0)
-  const total=done.reduce((v,r)=>v+r.score,0)
-  const answeredMax=done.reduce((v,r)=>v+r.max,0)
-  return {total,max,answered:done.length,answeredMax,lost:answeredMax-total,blankMax:max-answeredMax,
-    points:rows.length,people:new Set(done.map(r=>r.student)).size,
-    rate:answeredMax===0?null:Math.round(1000*total/answeredMax)/10}
-}
-export const percent=n=>n===null?'证据不足':n.toFixed(1)+'%'
-export const label=q=>q.replace('Q','第 ').replace('3a','3（1）').replace('3b','3（2）')+' 题'
-export const normal=r=>!r.changed && !r.everAdjusted && (r.blank||r.score===r.max)
 export function edit(s,id,f,reason){
   const r=s.rows.find(x=>x.id===id)
   if(s.locked || !r)throw Error('请先创建更正稿')

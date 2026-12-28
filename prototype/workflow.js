@@ -1,4 +1,4 @@
-import {normal} from './model.js'
+import {normal} from './runtime/shapes.js'
 
 export function queueRows(rows,roster,{mode,question,term}){
  const needle=term.trim().toLowerCase()
@@ -6,7 +6,7 @@ export function queueRows(rows,roster,{mode,question,term}){
  const selected=rows.filter(r=>{
   if(mode==='pending'&&r.ok||mode==='done'&&!r.ok)return false
   if(question!=='all'&&r.q!==question)return false
-  return [r.student,names.get(r.student),r.cause,r.q].some(value=>value.toLowerCase().includes(needle))
+  return [r.student,names.get(r.student),r.cause,r.pointId??r.q].some(value=>value.toLowerCase().includes(needle))
  })
  return mode==='pending'?selected.sort((a,b)=>Number(normal(a))-Number(normal(b))):selected
 }

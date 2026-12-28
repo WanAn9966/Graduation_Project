@@ -1,0 +1,271 @@
+<script setup>
+import {computed,ref,reactive,watch,onMounted,onBeforeUnmount,nextTick,defineAsyncComponent} from 'vue'
+import {Origami,LayoutDashboard,ChartColumn,Inbox,BookOpen,FolderOpen,LogOut,
+        ArrowRight,RefreshCw,Workflow,X,FileCheck2} from 'lucide-vue-next'
+import {useWorkspace} from './runtime/useWorkspace.js'
+import {inProgress} from './runtime/workspace.js'
+import {queueRows} from './workflow.js'
+import SessionForm from './SessionForm.vue'
+import ImportPanel from './ImportPanel.vue'
+import TeacherDesk from './TeacherDesk.vue'
+import PublicReport from './PublicReport.vue'
+
+const Board=defineAsyncComponent(()=>import('./Board.vue'))
+
+const {api,actor,teacher,works,workId,space,busy,ready,error,message,trial,retry,restore,
+  login,logout,select,refresh,upload,preview,start,createDraft,fail}=useWorkspace()
+const nav=[
+  {key:'home',name:'工作台',icon:LayoutDashboard},
+  {key:'board',name:'学情看板',icon:ChartColumn},
+  {key:'review',name:'作答复核',icon:Inbox},
+  {key:'student',name:'学习反馈',icon:BookOpen}
+]
+const page=ref('home'),panel=ref(false),trace=ref(),head=ref(),trigger=ref()
+const selected=ref(null),kind=ref('all'),previewStudent=ref(null)
+const boardSelection=reactive({student:null,band:null})
+const filters=reactive({mode:'pending',question:'all',term:''})
+const showRun=ref(false),offline=ref(!navigator.onLine)
+const view=computed(()=>showRun.value && space.value?.runView?space.value.runView:space.value?.view)
+const pending=computed(()=>view.value?view.value.rows.filter(r=>!r.ok):[])
+const filtered=computed(()=>view.value?queueRows(view.value.rows,view.value.people,filters):[])
+const current=computed(()=>filtered.value.find(r=>r.id===selected.value)??filtered.value[0])
+const state=computed(()=>({
+  published:space.value?.release?.snap_id===space.value?.snapshot?.snap_id && Boolean(space.value?.release),
+  version:space.value?.release?.release_no,
+  locked:!showRun.value&&space.value?.draft?.state==='published',
+  initial:showRun.value||!space.value?.draft
+}))
+const edition=computed(()=>{
+  const draft=space.value?.draft
+  if(!draft||showRun.value)return '运行 '+space.value.run.run_id+' · 初判'
+  if(draft.state==='published')return '第 '+draft.release_no+' 版已发布'
+  return '修订 '+draft.rev+(draft.state==='confirmed'?' · 已确认':' · 复核中')
+})
+const work=computed(()=>works.value.find(w=>w.work_id===workId.value))
+const person=computed(()=>view.value?.people.find(p=>p.student===previewStudent.value))
+const steps={load:'读取快照',score:'计算分数',verify:'核对初判',diagnose:'分析作答',persist:'保存报告'}
+const stops={
+  blank:'未作答',full_mark:'已得满分',full_credit:'已得满分',no_process:'没有解题过程',
+  rule_hit:'规则证据通过核对',model_off:'仅规则分析，请教师核对',accepted:'候选通过独立核验',
+  model_withdrew:'模型已撤回候选',model_deferred:'证据不足，转人工',no_match:'未匹配方法',
+  timeout:'诊断超时，保留初判',budget_exhausted:'预算已耗尽',not_authorized:'材料未获授权',
+  replay_unavailable:'没有匹配的回放材料',context_conflict:'原文语境与候选冲突'
+}
+
+const actions={
+  score:'按评分规则判分',diagnose_rule:'匹配诊断规则',check_rule_candidate:'核实规则证据',
+  compare_method:'比对解题方法',propose:'提出错因建议',verify_candidate:'独立核验',
+  withdraw:'主动撤回',defer:'放弃判断',plan:'第一轮决策',review:'第二轮决策',stop:'结束分析'
+}
+const statuses={
+  verified:'已核对',miss:'未命中',hit:'已命中',denied:'已拦截',requested:'请求取证',
+  matched:'匹配',proposed:'已提出',accepted:'核验通过',rejected:'未通过',
+  uncertain:'无法确定',not_adopted:'未实际采用',conflict:'证据冲突'
+}
+function eventStatus(event){
+  if(event.action==='stop')return stops[event.status]||event.status
+  return statuses[event.status]||stops[event.status]||event.status
+}
+
+function route(){
+  if(!actor.value)return
+  const key=location.hash.slice(1)
+  const target=teacher.value?(nav.find(n=>n.key===key)??nav[0]):nav[3]
+  if(page.value!==target.key){
+    panel.value=false
+    trace.value?.close()
+  }
+  page.value=target.key
+  if(location.hash!=='#'+target.key)history.replaceState(null,'','#'+target.key)
+  document.title=target.name+' · 知序'
+}
+function go(key){
+  if(key==='student' && teacher.value){
+    previewStudent.value=page.value==='board'?boardSelection.student:current.value?.student
+    if(!previewStudent.value && view.value)previewStudent.value=view.value.people[0].student
+  }
+  if(location.hash!=='#'+key)location.hash=key
+  route()
+  window.scrollTo(0,0)
+  nextTick(()=>head.value?.focus({preventScroll:true}))
+}
+function reset(data){
+  Object.assign(filters,{mode:data?.rows.some(r=>!r.ok)?'pending':'all',question:'all',term:''})
+  selected.value=null
+  kind.value='all'
+  const first=data?.people[0].student
+  Object.assign(boardSelection,{band:null,student:first})
+  previewStudent.value=first
+}
+function review(id){
+  Object.assign(filters,{mode:'all',term:'',question:'all'})
+  selected.value=id
+  go('review')
+}
+function board(key='all'){
+  kind.value=key
+  boardSelection.band=null
+  go('board')
+}
+function feedback(student){
+  go('student')
+  previewStudent.value=student
+}
+function next(){
+  if(pending.value.length){
+    Object.assign(filters,{mode:'pending',question:'all',term:''})
+    selected.value=null
+  }
+  go('review')
+}
+function closePanel(){
+  panel.value=false
+  nextTick(()=>trigger.value?.focus())
+}
+function showResult(initial){
+  showRun.value=initial
+  closePanel()
+  go('home')
+}
+function showTrace(){
+  if(current.value)trace.value.showModal()
+}
+watch(()=>space.value?.view,()=>{showRun.value=false})
+watch(view,reset)
+watch(actor,user=>{
+  panel.value=false
+  if(user)route()
+  else{
+    trace.value?.close()
+    reset(null)
+    document.title='登录 · 知序'
+  }
+})
+function connectivity(){
+  offline.value=!navigator.onLine
+}
+onMounted(()=>{
+  window.addEventListener('hashchange',route)
+  window.addEventListener('online',connectivity)
+  window.addEventListener('offline',connectivity)
+  restore()
+})
+onBeforeUnmount(()=>{
+  window.removeEventListener('hashchange',route)
+  window.removeEventListener('online',connectivity)
+  window.removeEventListener('offline',connectivity)
+})
+</script>
+
+<template>
+<SessionForm v-if="!actor" :busy="busy" :error="error" :ready="ready" @login="login" @retry="restore()"/>
+<template v-else>
+ <header class="topbar online">
+  <button class="identity" aria-label="知序首页" @click="go(teacher?'home':'student')"><Origami/>知序</button>
+  <nav aria-label="页面导航">
+   <button v-for="t in teacher?nav:nav.slice(-1)" :key="t.key" :aria-current="page===t.key?'page':undefined"
+    :class="{live:page===t.key}" @click="go(t.key)">
+    <component :is="t.icon"/>{{t.name}}<span v-if="t.key==='review'&&pending.length" class="top-count">{{pending.length}}</span>
+   </button>
+  </nav>
+  <div class="toptools">
+   <button v-if="teacher" ref="trigger" class="manage" aria-haspopup="dialog" @click="panel=true"><FolderOpen/>作业管理</button>
+   <select v-else-if="works.length" :value="workId" aria-label="选择作业" @change="select($event.target.value)">
+    <option v-for="w in works" :key="w.work_id" :value="w.work_id">{{w.title}}</option>
+   </select>
+   <span class="account">{{actor.user_id}}</span>
+   <button class="signout" :aria-label="'退出登录 '+actor.user_id" title="退出登录" @click="logout"><LogOut/></button>
+  </div>
+ </header>
+ <main ref="head" tabindex="-1">
+  <div v-if="offline" class="workspace-error" role="alert">网络已断开，当前显示上次读取的数据。请联网后刷新。</div>
+  <div v-if="error&&!panel" class="workspace-error" role="alert">
+   <span>{{error}}</span><button class="plain" @click="retry?retry():refresh()">{{retry?'重试上次操作':'重新加载'}}</button>
+  </div>
+  <section v-if="!works.length" class="empty-work">
+   <h1>{{busy?'正在获取作业…':error?'作业加载失败':'暂无可访问的作业'}}</h1>
+   <button v-if="!busy&&!error" class="plain" @click="restore()"><RefreshCw/>刷新</button>
+  </section>
+  <section v-else-if="page==='student' && teacher && space?.release && !state.published" class="empty-work">
+   <h1>已发布第 {{space.release.release_no}} 版</h1>
+   <p>该版反馈来自快照 {{space.release.snap_id}}，当前快照尚未发布。</p>
+   <button class="solid" @click="select(workId,space.release.snap_id)">查看已发布反馈</button>
+  </section>
+  <PublicReport v-else-if="page==='student'" :api="api" :work-id="workId" :teacher="teacher" :person="person"
+   :visible="state.published" :people="view?.people" @choose="previewStudent=$event" @expired="fail"/>
+  <section v-else-if="!view" class="empty-work">
+   <FileCheck2 class="empty-icon"/>
+   <h1>{{work.title}}</h1>
+   <p v-if="busy">正在加载工作区…</p>
+   <p v-else-if="error">请核对工作区状态后继续。</p>
+   <p v-else-if="inProgress(space?.run)" role="status">{{space.run.state==='queued'?'等待分析进程领取任务':steps[space.run.step]}} · {{space.run.done}} / {{space.run.total}}</p>
+   <p v-else-if="space?.run?.state==='failed'">{{space.run.error.message}}</p>
+   <p v-else-if="space?.snapshot">已导入 {{space.snapshot.submissions}} 份作答，可先试批一个评分项，再分析全班。</p>
+   <p v-else-if="space?.capabilities.can_import">还没有作答记录，请导入本次作业的作答包。</p>
+   <p v-else>暂未配置导入清单，请联系课程负责人。</p>
+   <button class="solid" @click="panel=true">{{space?.snapshot?'查看作业与分析':space?.capabilities.can_import?'导入作答':'作业管理'}}<ArrowRight/></button>
+  </section>
+  <TeacherDesk v-else-if="page==='home'||page==='review'" connected :reviewing="page==='review'"
+    :key="space.snapshot.snap_id" :state="state" :catalog="view.catalog" :people="view.people"
+    :list="filtered" :active="current" :pending="pending" :filters="filters" :stat="view.stat"
+    :edition="edition" :concept-stats="view.conceptStats"
+    @review-current="go('review')" @filter="Object.assign(filters,$event)" @choose="selected=$event"
+    @review="review" @board="board" @student="feedback" @open="showTrace">
+   <template #review="{row}">
+    <div class="between"><h2>评分与反馈</h2><small>{{edition}}</small></div>
+    <div class="between field"><b>本项得分</b><strong>{{row.score}} / {{row.max}}</strong></div>
+    <div class="reason"><b>公开评分依据</b><p>{{row.publicBasis}}</p></div>
+    <p>{{row.blank?'未作答':row.score===row.max?'已得满分':row.cause||'无法归因'}}</p>
+    <p v-if="row.evidence" class="row-evidence">原文「{{row.evidence.quote}}」</p>
+    <div class="feedback"><b>{{state.initial?'建议草案':'给学生的评语'}}</b><p>{{row.advice||'尚无评语'}}</p></div>
+    <div class="action">
+     <button v-if="state.initial" class="solid" @click="panel=true">管理复核稿</button>
+     <button v-else class="plain" @click="showTrace"><Workflow/>查看分析轨迹</button>
+    </div>
+   </template>
+  </TeacherDesk>
+  <Board v-else :key="space.snapshot.snap_id" v-model:kind="kind" :people="view.people" :stat="view.stat"
+   :catalog="view.catalog" :concept-stats="view.conceptStats" :edition="edition" :restore="boardSelection"
+   :pending-count="pending.length" step-label="查看评分" @review="review" @next="next"
+   @inspect="Object.assign(boardSelection,$event)"/>
+ </main>
+ <ImportPanel v-if="panel&&teacher" :works="works" :work-id="workId" :space="space" :busy="busy"
+   :error="error" :trial="trial" :message="message" :can-retry="!!retry" @close="closePanel"
+   @select="select" @upload="upload" @preview="preview" @start="start" @draft="createDraft()"
+   @correct="createDraft(true)" @refresh="refresh" @retry="retry()" @snapshot="select(workId,$event)" @show="showResult"/>
+ <dialog ref="trace" class="dialog trace-detail" aria-labelledby="trace-heading" @click.self="trace.close()">
+  <div v-if="current" class="dialog-body">
+   <div class="between"><h2 id="trace-heading">分析轨迹</h2><button class="ic" aria-label="关闭" @click="trace.close()"><X/></button></div>
+   <p>{{current.student}} · {{current.pointId}}　{{edition}}</p>
+   <p>初判 {{current.original}} / {{current.max}} 分　{{stops[current.trace.stop]||current.trace.stop}}</p>
+   <p>{{current.trace.mode==='replay'?'模拟回放':'仅规则'}} · 运行 {{state.initial?space.run.run_id:space.draft.run_id}} · 快照 {{space.snapshot.snap_id}}</p>
+   <p>模型请求 {{current.trace.model_calls}} 次　方法比对 {{current.trace.method_checks}} 次</p>
+   <ol>
+    <li v-for="event in current.trace.events" :key="event.seq">
+     {{actions[event.action]||event.action}} · {{eventStatus(event)}}
+     <small v-if="event.evidence_ref">原文位置 {{event.evidence_ref}}</small>
+    </li>
+   </ol>
+   <p v-if="current.evidence">核验原文「{{current.evidence.quote}}」</p>
+  </div>
+ </dialog>
+</template>
+</template>
+
+<style scoped>
+.online{gap:clamp(18px,3vw,54px)}
+.manage,.signout{gap:7px;color:#f5f7ff}
+.account{max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.toptools select{max-width:32vw;background:#141921;color:white;border:0}
+.empty-work{min-height:calc(100dvh - var(--bar));padding:10vh 22px 18vh;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;background:#f5f7fa;gap:18px}
+.empty-work h1{font-size:26px;overflow-wrap:anywhere;max-width:100%}
+.empty-work p{color:#555e70;max-width:35em}
+.empty-icon{width:44px;height:44px;color:var(--blue)}
+.workspace-error{padding:14px 5vw;background:#fff4ef;color:#8a3216;display:flex;align-items:center;gap:15px;justify-content:center;overflow-wrap:anywhere}
+.workspace-error button{flex:none}
+.row-evidence,.feedback p,.trace-detail p{margin-top:10px;overflow-wrap:anywhere}
+.trace-detail ol{padding-left:22px;line-height:2;overflow-wrap:anywhere}
+@media(max-width:1000px){.account{display:none}.online nav{gap:15px}}
+@media(max-width:730px){.online{gap:0}.online nav{gap:3px}.online nav button{font-size:13px}.toptools select{max-width:40vw}}
+@media(max-width:900px),(pointer:coarse){.manage,.signout,.toptools select,.plain,.solid,.ic{min-width:44px;min-height:44px}}
+</style>

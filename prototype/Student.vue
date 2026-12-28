@@ -3,6 +3,7 @@ import {ref,computed,nextTick} from 'vue'
 import {ArrowDown,BookOpen,ChevronDown,ChevronLeft,ChevronRight,Clock,GripVertical,RotateCcw} from 'lucide-vue-next'
 import {summary,exercises,label,percent,decimalKey} from './model.js'
 import StatsBars from './StatsBars.vue'
+import {demoStats} from './runtime/demo.js'
 
 const props=defineProps({student:String,name:String,rows:Array,version:Number})
 const result=computed(()=>props.rows?summary(props.rows):null)
@@ -137,7 +138,7 @@ function tryAnswer(){
    <p>未答 {{result.points-result.answered}} 项　·　已答得分率 {{percent(result.rate)}}<template v-if="result.answeredMax">（{{result.total}} / {{result.answeredMax}}）</template></p>
   </div>
   <h2>知识点表现</h2>
-  <StatsBars :rows="rows" @open="showQuestion"/>
+  <StatsBars :data="demoStats(rows)" @open="showQuestion"/>
   <p class="note">得分率只统计已答部分，未答题可逐题补练。</p>
  </aside>
 </div>
