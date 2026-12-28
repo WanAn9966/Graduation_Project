@@ -83,6 +83,7 @@ def _authorized_snapshot(db: Connection, actor: Actor, snap_id: int):
     work = require_work(actor, work_id, "review", db=db, lock="read")
     snap = db.execute(text("""
         SELECT work_id, manifest_id, rule_version, dataset, check_level,
+               manifest->'concepts' AS concepts,
                source->>'packet_digest' AS packet_digest,
                encode(sha256(convert_to(manifest::text, 'UTF8')), 'hex') AS manifest_digest
         FROM snapshot
@@ -92,6 +93,21 @@ def _authorized_snapshot(db: Connection, actor: Actor, snap_id: int):
     if snap is None:
         raise HTTPException(404, "未找到作业快照")
     return snap
+
+
+def review_inputs(actor: Actor, snap_id: int, *, db: Connection) -> dict:
+    snap = _authorized_snapshot(db, actor, snap_id)
+    batch = load_snapshot(db, snap.work_id, snap_id)
+    return dict(
+        work_id=batch.work_id, snap_id=str(snap_id),
+        concepts={p.concept_id: snap.concepts[p.concept_id] for p in batch.points.values()},
+        points=[dict(point_id=pid, question_id=p.question_id, concept_id=p.concept_id,
+                     prompt=p.prompt, standard=p.standard_raw, max_score=p.max_score_raw)
+                for pid, p in batch.points.items()],
+        submissions=[dict(sub_id=sub, student_code=code) for sub, code in batch.students.items()],
+        answers=[dict(sub_id=sub, point_id=pid, status=a.status, raw_value=a.raw_value, process=a.process)
+                 for (sub, pid), a in batch.answers.items()],
+    )
 
 
 def preview(actor: Actor, snap_id: int, selection: Preview, *, db: Connection) -> dict:

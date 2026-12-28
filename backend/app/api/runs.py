@@ -5,7 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Path
 
 from ..domain.imports import decode_record
-from ..services.runs import Preview, RunReceipt, StartRun, preview, read_run, start_run
+from ..services.runs import Preview, RunReceipt, StartRun, preview, read_run, review_inputs, start_run
 from .json_body import RawJson
 from .session import Actor, Database, get_actor, require_csrf
 
@@ -27,6 +27,11 @@ def create_run(actor: CurrentActor, db: Database, _: Annotated[None, Depends(req
 @router.get("/runs/{run_id}")
 def get_run(run_id: ObjectId, actor: CurrentActor, db: Database) -> dict:
     return read_run(actor, run_id, db=db)
+
+
+@router.get("/snapshots/{snap_id}/review-inputs")
+def get_review_inputs(snap_id: ObjectId, actor: CurrentActor, db: Database) -> dict:
+    return review_inputs(actor, snap_id, db=db)
 
 
 @router.post("/snapshots/{snap_id}/preview", openapi_extra=_body({

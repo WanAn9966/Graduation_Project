@@ -9,6 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import Engine
 from sqlalchemy.exc import OperationalError
 
@@ -71,4 +72,8 @@ def create_app() -> FastAPI:
     )
     config = os.environ.get("ZHIXU_IMPORTS_FILE")
     profiles = read_profiles(Path(config)) if config is not None else {}
-    return build_app(configured_engine(), auth, imports=profiles)
+    app = build_app(configured_engine(), auth, imports=profiles)
+    dist = Path(__file__).resolve().parents[2] / "prototype" / "dist"
+    if (dist / "index.html").is_file():
+        app.mount("/", StaticFiles(directory=dist, html=True), name="workspace")
+    return app
