@@ -15,7 +15,8 @@ def test_upgrade_downgrade_and_rebuild(db_engine, migration_config):
         "member", "assignment", "snapshot", "point", "submission", "answer", "command_receipt",
     }
     runs = inputs | {"analysis_run", "mark"}
-    expected = runs | {"draft", "draft_item", "review_event", "personal_report"}
+    review = runs | {"draft", "draft_item", "review_event", "personal_report"}
+    expected = review | {"teacher_ref", "candidate_review", "blind_batch"}
     command.downgrade(migration_config, "001")
     try:
         assert tables() == inputs
@@ -63,6 +64,45 @@ def test_upgrade_downgrade_and_rebuild(db_engine, migration_config):
                 dict(actor="m-t", request="other-result", action="create", draft=draft + 1),
                 dict(actor="m-t", request="other-action", action="publish", draft=draft),
             ])
+            eval_snap = db.scalar(text(SNAPSHOT), dict(level="independent", dataset="eval"))
+            eval_run = db.scalar(text(RUN), dict(snap=eval_snap, request="experiment"))
+            db.execute(text("""
+                INSERT INTO member (user_id, class_id, role) VALUES ('m-reviewer', 'm-class', 'teacher')
+            """))
+            db.execute(text("""
+                UPDATE analysis_run SET purpose='experiment', pair_id='pair', reviewer_id='m-reviewer'
+                WHERE run_id=:run
+            """), {"run": eval_run})
+            eval_draft = db.scalar(text(DRAFT), dict(snap=eval_snap, run=eval_run))
+            db.execute(text("""
+                INSERT INTO command_receipt(actor_id,request_id,action,target,params_digest,http_status,result)
+                VALUES ('m-reviewer','freeze-ref','eval-freeze-reference',:target,'eval-v1:local',201,'{}')
+            """), {"target": str(eval_snap)})
+            db.execute(text("""
+                INSERT INTO review_event (draft_id,actor_id,request_id,action,params,reason,rev)
+                VALUES (:draft,'m-reviewer','blind-edit','edit','{}','recheck',2)
+            """), {"draft": eval_draft})
+            db.execute(text("""
+                INSERT INTO command_receipt(actor_id,request_id,action,target,params_digest,http_status,result)
+                VALUES ('m-reviewer','blind-edit','eval-edit','"blind-id"','review-v1:local',200,'{"rev": 2}')
+            """))
+        command.downgrade(migration_config, "003")
+        assert tables() == review
+        with db_engine.begin() as db:
+            assert db.scalar(text("SELECT active_draft_id FROM assignment WHERE work_id='m-w'")) == draft
+            assert db.scalar(text("SELECT count(*) FROM analysis_run WHERE snap_id=:snap"),
+                             {"snap": snap}) == 3
+            assert db.execute(text("""
+                SELECT d.run_id, r.purpose FROM draft d JOIN analysis_run r USING (run_id)
+                WHERE draft_id=:draft
+            """), {"draft": eval_draft}).one() == (eval_run, "experiment")
+            assert db.scalar(text("SELECT count(*) FROM command_receipt WHERE request_id='freeze-ref'")) == 0
+            assert db.execute(text("""
+                SELECT action, result FROM command_receipt WHERE request_id='blind-edit'
+            """)).one() == ("edit", {"draft_id": str(eval_draft)})
+            assert db.scalar(text("SELECT count(*) FROM command_receipt")) == 11
+        command.upgrade(migration_config, "head")
+        with db_engine.begin() as db:
             # Unchanged edits and repeat publications keep receipts without another event.
             db.execute(text("""
                 INSERT INTO command_receipt(actor_id,request_id,action,target,params_digest,http_status,result)

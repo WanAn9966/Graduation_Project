@@ -30,6 +30,8 @@ $sample = "docs/superpowers/specs/examples/descriptive-statistics"
 
 [T13 部署手册](ops/DEPLOY.md)包括 Compose 空卷引导、同一发布版重启、封闭网络启动和异库恢复。[A01–A09 验收矩阵与记录](ops/ACCEPTANCE.md)列出复现命令及实测结果。
 
+[T14 模拟评测手册](ops/EVALUATION.md)包括教师独立标注、冻结、离线双组盲评及封存核对。
+
 ## 启动作业服务
 
 在仓库根目录用 PowerShell 配置上面的虚拟环境。需要 Docker 引擎和 PostgreSQL 16 镜像。开发库仅监听本机，以下示例使用 55432 端口。本地演练使用合成数据。授权前模型保持关闭或使用受限离线回放。

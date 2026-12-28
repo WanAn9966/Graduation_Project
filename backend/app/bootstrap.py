@@ -12,7 +12,8 @@ from sqlalchemy import Engine, text
 from .db.base import configured_engine
 
 
-def provision(engine: Engine, path: Path, *, password_prompt: Callable[[str], str] | None = None) -> None:
+def provision(engine: Engine, path: Path, *, password_prompt: Callable[[str], str] | None = None,
+              evaluation_reviewer: bool = False) -> None:
     if path.exists():
         raise FileExistsError("凭据文件已存在，拒绝覆盖")
     members = [
@@ -22,6 +23,8 @@ def provision(engine: Engine, path: Path, *, password_prompt: Callable[[str], st
         ("U02", "C01", "student", "S02", False),
         ("U03", "C01", "student", "S03", False),
     ]
+    if evaluation_reviewer:
+        members.append(("T03", "C01", "teacher", None, True))
     hasher = PasswordHasher()
     hashes = {}
     ask_password = getpass if password_prompt is None else password_prompt

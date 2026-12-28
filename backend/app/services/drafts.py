@@ -294,6 +294,7 @@ def active_summary(db: Connection, work_id: str, snap_id: int) -> DraftSummary |
     row = db.execute(text("""
         SELECT CAST(d.draft_id AS text) AS draft_id, CAST(d.run_id AS text) AS run_id, d.rev, d.state
         FROM assignment a JOIN draft d ON d.draft_id=a.active_draft_id AND d.work_id=a.work_id
+        JOIN analysis_run r ON r.run_id=d.run_id AND r.purpose='official'
         WHERE a.work_id=:work AND d.snap_id=:snap AND d.state IN ('reviewing','confirmed')
     """), dict(work=work_id, snap=snap_id)).mappings().one_or_none()
     return DraftSummary(**row) if row else None

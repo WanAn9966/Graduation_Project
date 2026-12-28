@@ -1,21 +1,24 @@
-"""Single-process official analysis queue. Never continue work on a new session."""
+"""Single-process analysis queue. Never continue work on a new session."""
 
 import argparse
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 
+from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 from sqlalchemy import Connection, Engine, text
 from sqlalchemy.exc import DBAPIError
 
 from .agent.diagnosis import diagnose
 from .agent.replay import run_replay
+from .api.session import _member
 from .db.base import configured_engine
 from .domain.imports import ImportFault
 from .domain.report import ScoreFault, summarize, verify_scores
 from .domain.scoring import score
-from .services.runs import valid_frozen_inputs
+from .services.references import eval_scope, require_frozen
+from .services.runs import experiment_inputs, valid_frozen_inputs
 from .services.snapshots import load_snapshot
 
 
@@ -50,7 +53,7 @@ def _fail(db: Connection, code: str, run_id: int | None = None) -> None:
                                      'message', CAST(:message AS text)),
             progress_log=progress_log || jsonb_build_object(
                 'step',step, 'at',clock_timestamp(), 'done',done, 'error',CAST(:code AS text))
-        WHERE state='running' AND purpose='official'
+        WHERE state='running' AND purpose IN ('official','experiment')
           AND (strategy, mode) IN (('rule_only','off'), ('assisted','replay'))
           AND (CAST(:rid AS bigint) IS NULL OR run_id=:rid)
     """), dict(rid=run_id, code=code, message=_FAILURES[code]))
@@ -103,11 +106,12 @@ def claim(db: Connection) -> int | None:
                 progress_log=progress_log || jsonb_build_object('step','load','at',clock_timestamp(),'done',0)
             WHERE state='queued' AND run_id=(
                 SELECT run_id FROM analysis_run
-                WHERE state='queued' AND purpose='official'
+                WHERE state='queued' AND purpose IN ('official','experiment')
                   AND (strategy, mode) IN (('rule_only','off'), ('assisted','replay'))
                 ORDER BY created_at, run_id LIMIT 1 FOR UPDATE
             )
-            RETURNING run_id, work_id, snap_id, actor_id, total, plan, versions, strategy, mode, params
+            RETURNING run_id, work_id, snap_id, actor_id, total, plan, versions, strategy, mode, params,
+                      purpose, pair_id, reviewer_id
         """)).one_or_none()
     if job is None:
         return None
@@ -120,14 +124,48 @@ def _check_job(db: Connection, run_id: int):
     if job is None or job.run_id != run_id:
         raise WorkerLost("当前连接未领取该任务")
     row = db.execute(text("""
-        SELECT run_id, work_id, snap_id, actor_id, total, plan, versions, strategy, mode, params
+        SELECT run_id, work_id, snap_id, actor_id, total, plan, versions, strategy, mode, params,
+               purpose, pair_id, reviewer_id
         FROM analysis_run WHERE run_id=:rid AND state='running'
-          AND purpose='official' AND (strategy, mode) IN (('rule_only','off'), ('assisted','replay'))
+          AND purpose IN ('official','experiment')
+          AND (strategy, mode) IN (('rule_only','off'), ('assisted','replay'))
         FOR UPDATE
     """), {"rid": run_id}).one_or_none()
     if row != job:
         raise WorkerLost("任务已结束或领取信息已变化")
-    source = db.execute(text("""
+    params = dict(snap_id=job.snap_id, purpose=job.purpose, strategy=job.strategy, mode=job.mode)
+    if job.purpose == "experiment":
+        params.update(pair_id=job.pair_id, reviewer_id=job.reviewer_id)
+        source = _experiment_source(db, job)
+    else:
+        source = _official_source(db, job)
+    if source is None:
+        raise AccessRevoked()
+    if not valid_frozen_inputs(job, source) or job.params != params:
+        raise ImportFault("冻结输入版本不一致")
+    return job
+
+
+def _experiment_source(db: Connection, job):
+    actor = _member(db, job.actor_id)
+    if actor is None:
+        raise AccessRevoked()
+    try:
+        scope = eval_scope(actor, job.snap_id, db=db, role="operator")
+    except HTTPException:
+        raise AccessRevoked() from None
+    if (scope.work_id != job.work_id or scope.operator_id != job.actor_id
+            or scope.reviewer_id != job.reviewer_id):
+        raise AccessRevoked()
+    try:
+        require_frozen(db, scope)
+    except HTTPException:
+        raise ImportFault("评测基准缺失或不完整") from None
+    return experiment_inputs(db, job.work_id, job.snap_id)
+
+
+def _official_source(db: Connection, job):
+    return db.execute(text("""
         SELECT s.dataset, s.rule_version, s.source->>'packet_digest' AS packet_digest,
                encode(sha256(convert_to(s.manifest::text, 'UTF8')), 'hex') AS manifest_digest
         FROM assignment a JOIN member m ON m.user_id=a.teacher_id AND m.class_id=a.class_id
@@ -136,13 +174,6 @@ def _check_job(db: Connection, run_id: int):
           AND m.enabled AND m.role='teacher' AND s.dataset IN ('demo','dev')
         FOR SHARE OF a, m, s
     """), dict(work=job.work_id, snap=job.snap_id, actor=job.actor_id)).one_or_none()
-    if source is None:
-        raise AccessRevoked()
-    if (not valid_frozen_inputs(job, source)
-            or job.params != dict(snap_id=job.snap_id, purpose="official",
-                                  strategy=job.strategy, mode=job.mode)):
-        raise ImportFault("冻结输入版本不一致")
-    return job
 
 
 def _advance(db: Connection, run_id: int, step: str, done: int = 0) -> None:
@@ -181,7 +212,8 @@ def _persist(db, job, marks, diagnoses):
 def _analyze(db: Connection, run_id: int) -> None:
     with _transaction(db):
         job = _check_job(db, run_id)
-        batch = load_snapshot(db, job.work_id, job.snap_id)
+        evaluation = job.purpose == "experiment"
+        batch = load_snapshot(db, job.work_id, job.snap_id, evaluation=evaluation)
         if len(batch.answers) != job.total:
             raise ImportFault("快照条数与计划不一致")
         _advance(db, run_id, "score")
@@ -202,7 +234,7 @@ def _analyze(db: Connection, run_id: int) -> None:
                 _check_job(db, run_id)
             return True
 
-        diagnoses = run_replay(job, batch, marks, authorized)
+        diagnoses = run_replay(job, batch, marks, authorized, evaluation=evaluation)
     else:
         diagnoses = diagnose(job, batch, marks)
     verify_scores(batch, marks, reports)
@@ -211,7 +243,7 @@ def _analyze(db: Connection, run_id: int) -> None:
         _advance(db, run_id, "persist", len(marks))
     with _transaction(db):
         _check_job(db, run_id)
-        if batch != load_snapshot(db, job.work_id, job.snap_id):
+        if batch != load_snapshot(db, job.work_id, job.snap_id, evaluation=evaluation):
             raise ImportFault("评分期间输入已变化")
         _persist(db, job, marks, diagnoses)
 

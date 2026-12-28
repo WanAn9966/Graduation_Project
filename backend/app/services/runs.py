@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 from sqlalchemy import Connection, text
 
 from ..agent.diagnosis import freeze_policy, frozen_policy, teacher_diagnosis
-from ..agent.replay import freeze_replay, replay_plan, teacher_replay
+from ..agent.replay import SYNTHETIC_REPLAY, freeze_replay, replay_plan, teacher_replay
 from ..agent.contracts import ToolDenied
 from ..api.session import Actor
 from ..domain.imports import Id, ImportFault
@@ -22,6 +22,7 @@ from ..domain.report import ScoreFault, summarize, verify_scores
 from ..domain.scoring import InitialMark, score_point
 from .access import require_work
 from .receipts import Command
+from .references import eval_scope, require_frozen
 from .snapshots import load_snapshot
 
 _STEPS = ["load", "score", "verify", "diagnose", "persist"]
@@ -44,6 +45,12 @@ class StartRun(BaseModel):
         if isinstance(value, str) and len(value) <= 19 and value.isascii() and value.isdecimal():
             return int(value)
         return value
+
+
+class ExperimentPair(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    request_id: Annotated[Id, StringConstraints(max_length=128)]
+    pair_id: Annotated[Id, StringConstraints(max_length=128)]
 
 
 class PreviewItem(BaseModel):
@@ -77,7 +84,9 @@ class RunSummary(BaseModel):
 
 
 def _authorized_snapshot(db: Connection, actor: Actor, snap_id: int):
-    work_id = db.scalar(text("SELECT work_id FROM snapshot WHERE snap_id=:snap"), {"snap": snap_id})
+    work_id = db.scalar(text("""
+        SELECT work_id FROM snapshot WHERE snap_id=:snap AND dataset IN ('demo','dev')
+    """), {"snap": snap_id})
     if work_id is None:
         raise HTTPException(404, "未找到作业快照")
     work = require_work(actor, work_id, "review", db=db, lock="read")
@@ -93,6 +102,19 @@ def _authorized_snapshot(db: Connection, actor: Actor, snap_id: int):
     if snap is None:
         raise HTTPException(404, "未找到作业快照")
     return snap
+
+
+def experiment_inputs(db: Connection, work_id: str, snap_id: int):
+    """Read the plan inputs of an eval snapshot after its scope has been checked."""
+    return db.execute(text("""
+        SELECT s.work_id, manifest_id, rule_version, dataset, check_level,
+               source->>'packet_digest' AS packet_digest,
+               source->>'evaluation_kind' AS evaluation_kind,
+               encode(sha256(convert_to(manifest::text, 'UTF8')), 'hex') AS manifest_digest
+        FROM snapshot s JOIN assignment w USING (work_id)
+        WHERE s.snap_id=:snap AND s.work_id=:work AND s.dataset='eval'
+          AND s.manifest->>'class_id'=w.class_id
+    """), dict(snap=snap_id, work=work_id)).one_or_none()
 
 
 def review_inputs(actor: Actor, snap_id: int, *, db: Connection) -> dict:
@@ -143,30 +165,90 @@ def start_run(actor: Actor, command: StartRun, *, db: Connection) -> RunReceipt:
     if (command.purpose != "official" or (replay and snap.dataset != "demo")
             or (not replay and (command.strategy, command.mode) != ("rule_only", "off"))):
         raise HTTPException(422, "仅支持规则评分或模拟样本的离线回放。")
-    total = db.scalar(text("SELECT count(*) FROM answer WHERE snap_id=:snap"), {"snap": command.snap_id})
+    batch = load_snapshot(db, snap.work_id, command.snap_id) if replay else None
+    plan, versions, policy = _freeze_inputs(db, snap, command.snap_id)
+    if replay:
+        _freeze_replay(batch, policy, plan, versions)
+    run_id = _enqueue(db, snap.work_id, actor.user_id, command.request_id, params, plan, versions)
+    receipt = RunReceipt(run_id=str(run_id), snap_id=str(command.snap_id), state="queued")
+    cmd.record(db, 202, receipt.model_dump())
+    return receipt
+
+
+def _freeze_inputs(db, snap, snap_id):
+    total = db.scalar(text("SELECT count(*) FROM answer WHERE snap_id=:snap"), {"snap": snap_id})
     if not total or not snap.packet_digest or snap.rule_version != "numeric-v1":
         raise ImportFault("快照缺少完整的作答、来源或评分规则")
     plan = dict(scope="all", total=total, model_calls=0, steps=_STEPS,
                 packet_digest=snap.packet_digest, manifest_digest=snap.manifest_digest)
     versions = dict(plan="full-v2", rule=snap.rule_version, scoring="numeric-v1", report="coverage-v1")
-    batch = load_snapshot(db, snap.work_id, command.snap_id) if replay else None
     try:
         policy = freeze_policy(plan, versions)
-        if replay:
-            freeze_replay(batch, policy, plan, versions)
     except (OSError, UnicodeError, ImportFault, ToolDenied):
         raise HTTPException(503, "无法加载诊断规则，任务未入队。请检查服务端规则包。") from None
-    run_id = db.scalar(text("""
+    return plan, versions, policy
+
+
+def _freeze_replay(batch, policy, plan, versions, *, evaluation_kind=None):
+    try:
+        freeze_replay(batch, policy, plan, versions, evaluation_kind=evaluation_kind)
+    except (OSError, UnicodeError, ImportFault, ToolDenied):
+        raise HTTPException(503, "无法加载诊断规则，任务未入队。请检查服务端规则包。") from None
+
+
+def _enqueue(db, work_id, actor_id, request_id, params, plan, versions):
+    return db.scalar(text("""
         INSERT INTO analysis_run (work_id, snap_id, actor_id, request_id, params, purpose,
-                                  strategy, mode, state, step, done, total, progress_log, plan, versions)
-        VALUES (:work, :snap_id, :actor, :request, :params, :purpose, :strategy, :mode, 'queued',
+                                  strategy, mode, pair_id, reviewer_id,
+                                  state, step, done, total, progress_log, plan, versions)
+        VALUES (:work, :snap_id, :actor, :request, :params, :purpose, :strategy, :mode,
+                :pair_id, :reviewer_id, 'queued',
                 'queued', 0, :total, jsonb_build_array(jsonb_build_object(
                     'step','queued','at',clock_timestamp(),'done',0)), :plan, :versions)
         RETURNING run_id
-    """), dict(**params, work=snap.work_id, actor=actor.user_id, request=command.request_id,
-               params=Jsonb(params), total=total, plan=Jsonb(plan), versions=Jsonb(versions)))
-    receipt = RunReceipt(run_id=str(run_id), snap_id=str(command.snap_id), state="queued")
-    cmd.record(db, 202, receipt.model_dump())
+    """), dict(pair_id=None, reviewer_id=None) | params | dict(
+        work=work_id, actor=actor_id, request=request_id, params=Jsonb(params),
+        total=plan["total"], plan=Jsonb(plan), versions=Jsonb(versions)))
+
+
+def start_experiment_pair(actor: Actor, snap_id: int, request: ExperimentPair, *,
+                          db: Connection) -> dict:
+    digest = sha256(request.pair_id.encode("utf-8")).hexdigest()
+    cmd = Command(actor.user_id, request.request_id, "eval-pair", str(snap_id), "eval-pair-v1:" + digest)
+    cmd.lock(db)
+    scope = eval_scope(actor, snap_id, db=db, role="operator", write=True)
+    require_frozen(db, scope)
+    previous = cmd.previous(db)
+    if previous is not None:
+        return previous
+    # Whitespace reserves a namespace outside all user-supplied request IDs.
+    rule_request = f"eval-pair rule_only {request.request_id}"
+    assisted_request = f"eval-pair assisted {request.request_id}"
+    if db.scalar(text("""
+        SELECT 1 FROM analysis_run
+        WHERE (snap_id=:snap AND pair_id=:pair)
+           OR (actor_id=:actor AND request_id IN (:rule, :assisted))
+        LIMIT 1
+    """), dict(snap=snap_id, pair=request.pair_id, actor=actor.user_id,
+               rule=rule_request, assisted=assisted_request)):
+        raise HTTPException(409, "该实验配对号或请求号已使用")
+    snap = experiment_inputs(db, scope.work_id, snap_id)
+    if snap is None or snap.evaluation_kind != SYNTHETIC_REPLAY:
+        raise HTTPException(409, "实验回放需要服务端合成评测快照")
+    batch = load_snapshot(db, scope.work_id, snap_id, evaluation=True)
+    plan, versions, policy = _freeze_inputs(db, snap, snap_id)
+    assisted_plan, assisted_versions = plan.copy(), versions.copy()
+    _freeze_replay(batch, policy, assisted_plan, assisted_versions, evaluation_kind=snap.evaluation_kind)
+    receipt = dict(snap_id=str(snap_id), pair_id=request.pair_id, runs=[])
+    arms = (("rule_only", "off", rule_request, plan, versions),
+            ("assisted", "replay", assisted_request, assisted_plan, assisted_versions))
+    for strategy, mode, internal_id, pinned_plan, pinned_versions in arms:
+        params = dict(snap_id=snap_id, purpose="experiment", strategy=strategy, mode=mode,
+                      pair_id=request.pair_id, reviewer_id=scope.reviewer_id)
+        run_id = _enqueue(db, scope.work_id, scope.operator_id, internal_id, params,
+                          pinned_plan, pinned_versions)
+        receipt["runs"].append(dict(run_id=str(run_id), strategy=strategy, mode=mode))
+    cmd.record(db, 202, receipt)
     return receipt
 
 
@@ -191,8 +273,15 @@ def valid_frozen_inputs(run, snap, *, failed: bool = False) -> bool:
     if not isinstance(plan, dict) or not isinstance(versions, dict):
         return False
     version = versions.get("plan")
+    evaluation = run.purpose == "experiment"
+    if evaluation:
+        if (snap.dataset != "eval" or snap.evaluation_kind != SYNTHETIC_REPLAY
+                or version not in ("full-v2", "full-v3") or frozen_policy(run) is None):
+            return False
+    elif snap.dataset not in ("demo", "dev"):
+        return False
     if (run.strategy, run.mode) == ("assisted", "replay"):
-        if snap.dataset != "demo" or version != "full-v3":
+        if (not evaluation and snap.dataset != "demo") or version != "full-v3":
             return False
     elif (run.strategy, run.mode) == ("rule_only", "off") and version in ("full-v1", "full-v2"):
         for field in ("model_calls", "method_limit"):
@@ -214,15 +303,37 @@ def valid_frozen_inputs(run, snap, *, failed: bool = False) -> bool:
                       and (version == "full-v1" or plan["manifest_digest"] == snap.manifest_digest))
 
 
-def read_run(actor: Actor, run_id: int, *, db: Connection) -> dict:
-    row = db.execute(text("""
+def _run_row(db: Connection, run_id: int, purpose: str):
+    return db.execute(text("""
         SELECT run_id, work_id, snap_id, state, step, done, total, error, created_at, started_at,
-               ended_at, purpose, strategy, mode, plan, versions, progress_log
-        FROM analysis_run WHERE run_id=:run AND purpose='official'
-    """), {"run": run_id}).one_or_none()
+               ended_at, purpose, strategy, mode, pair_id, plan, versions, progress_log
+        FROM analysis_run WHERE run_id=:run AND purpose=:purpose
+    """), dict(run=run_id, purpose=purpose)).one_or_none()
+
+
+def read_run(actor: Actor, run_id: int, *, db: Connection) -> dict:
+    row = _run_row(db, run_id, "official")
     if row is None:
         raise HTTPException(404, "未找到分析运行")
     snap = _authorized_snapshot(db, actor, row.snap_id)
+    return _verified_run(db, row, snap)
+
+
+def read_verified_experiment(db: Connection, run_id: int, snap_id: int) -> dict:
+    """Internal projection for a caller that has already authorized the evaluation scope."""
+    row = _run_row(db, run_id, "experiment")
+    if row is None or row.snap_id != snap_id:
+        raise HTTPException(404, "未找到实验运行")
+    snap = experiment_inputs(db, row.work_id, snap_id)
+    if snap is None:
+        raise HTTPException(404, "未找到实验快照")
+    try:
+        return _verified_run(db, row, snap, evaluation=True) | {"pair_id": row.pair_id}
+    except ImportFault:
+        raise HTTPException(409, "实验输入与快照不一致") from None
+
+
+def _verified_run(db: Connection, row, snap, *, evaluation: bool = False) -> dict:
     replay = (row.strategy, row.mode) == ("assisted", "replay")
     if not valid_frozen_inputs(row, snap, failed=row.state == "failed"):
         raise HTTPException(409, "运行计划或输入版本与快照不一致")
@@ -239,11 +350,11 @@ def read_run(actor: Actor, run_id: int, *, db: Connection) -> dict:
     if row.state != "succeeded":
         return result
 
-    batch = load_snapshot(db, row.work_id, row.snap_id)
+    batch = load_snapshot(db, row.work_id, row.snap_id, evaluation=evaluation)
     records = db.execute(text("""
         SELECT sub_id, point_id, score, basis, outcome, candidate, trace
         FROM mark WHERE run_id=:run AND snap_id=:snap
-    """), dict(run=run_id, snap=row.snap_id))
+    """), dict(run=row.run_id, snap=row.snap_id))
     stored = {(m.sub_id, m.point_id): m for m in records}
     if stored.keys() != batch.answers.keys() or len(stored) != row.total:
         raise HTTPException(409, "初判明细与快照不一致")
@@ -253,7 +364,7 @@ def read_run(actor: Actor, run_id: int, *, db: Connection) -> dict:
         reports = summarize(batch, marks)
         verify_scores(batch, marks, reports)
         if replay:
-            replay_plan(row, batch, policy, historical=True)
+            replay_plan(row, batch, policy, historical=True, evaluation=evaluation)
         project = teacher_replay if replay else teacher_diagnosis
         decisions = {m.key: project(row, batch, m, stored[m.key], policy) for m in marks}
     except (ScoreFault, ImportFault, ToolDenied, ValidationError):

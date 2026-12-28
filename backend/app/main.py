@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
-from .api import drafts, reports, runs, session, works
+from .api import drafts, evaluation, reports, runs, session, works
 from .db.base import configured_engine
 from .domain.imports import ImportFault
 from .services.imports import ImportProfile, read_profiles
@@ -37,6 +37,7 @@ def build_app(engine: Engine, auth: session.Auth, *,
     app.include_router(runs.router, prefix="/api")
     app.include_router(drafts.router, prefix="/api")
     app.include_router(reports.router, prefix="/api")
+    app.include_router(evaluation.router, prefix="/api")
 
     @app.get("/api/health")
     def health():

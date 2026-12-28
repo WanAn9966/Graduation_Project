@@ -1,4 +1,4 @@
-"""Freeze local demo responses independently of the grading and acceptance data."""
+"""Freeze local demo and synthetic experiment responses for offline diagnosis."""
 
 from pathlib import Path
 from typing import Literal
@@ -14,6 +14,9 @@ from .gateway import ReplayGateway, create_gateway
 from .rules import check_rule_candidate
 from .trace import checked_trace
 from .verify import VERIFY_VERSION, check_model_candidate
+
+
+SYNTHETIC_REPLAY = "synthetic-v1"
 
 
 class Script(BaseModel):
@@ -37,7 +40,10 @@ def _material(batch, key):
                         process=answer.process))
 
 
-def freeze_replay(batch: ValidBatch, policy, plan: dict, versions: dict) -> None:
+def freeze_replay(batch: ValidBatch, policy, plan: dict, versions: dict, *,
+                  evaluation_kind: str | None = None) -> None:
+    if evaluation_kind is not None and evaluation_kind != SYNTHETIC_REPLAY:
+        raise ImportFault("回放需要服务端合成评测输入")
     path = Path(__file__).resolve().parents[1] / "policies" / "statistics-replay-v1.json"
     library = decode_record(path.read_text(encoding="utf-8"), Library)
     run = plan_run(batch, policy)
@@ -52,6 +58,8 @@ def freeze_replay(batch: ValidBatch, policy, plan: dict, versions: dict) -> None
     selected = {sig: scripts[sig] for sig in bindings.values() if sig in scripts}
     private = dict(order=[list(k) for k in run.order], eligible=[list(k) for k in run.eligible],
                    scripts=selected)
+    if evaluation_kind is not None:
+        private["source"] = evaluation_kind
     plan.update(**run.limits(), replay=private, replay_digest=_digest(private),
                 model_calls=min(run.request_limit, len(run.eligible) * run.point_limit),
                 eligible_points=len(run.eligible))
@@ -70,7 +78,7 @@ def _check_scripts(scripts, batch, run):
             raise ImportFault("模拟响应含有控制信息") from None
 
 
-def replay_plan(job, batch, policy, *, historical: bool = False) -> RunPlan:
+def replay_plan(job, batch, policy, *, historical: bool = False, evaluation: bool = False) -> RunPlan:
     data = job.plan.get("replay")
     if (policy is None or not isinstance(data, dict) or _digest(data) != job.plan.get("replay_digest")
             or job.total != len(batch.answers) or job.plan.get("total") != job.total
@@ -78,7 +86,8 @@ def replay_plan(job, batch, policy, *, historical: bool = False) -> RunPlan:
             or job.versions.get("report") != "coverage-v1"
             or job.versions.get("verifier") != VERIFY_VERSION
             or job.versions.get("controller") not in ("bounded-v1", CONTROLLER_VERSION)
-            or job.versions.get("replay") != "statistics-replay-v1"):
+            or job.versions.get("replay") != "statistics-replay-v1"
+            or data.get("source") != (SYNTHETIC_REPLAY if evaluation else None)):
         raise ImportFault("回放计划或版本不一致")
     if historical:
         # A later change to the privacy filter cannot invalidate a completed decision.
@@ -103,9 +112,9 @@ def replay_plan(job, batch, policy, *, historical: bool = False) -> RunPlan:
     return run
 
 
-def run_replay(job, batch, marks, authorized):
+def run_replay(job, batch, marks, authorized, *, evaluation: bool = False):
     policy = frozen_policy(job)
-    plan = replay_plan(job, batch, policy)
+    plan = replay_plan(job, batch, policy, evaluation=evaluation)
     scripts = job.plan["replay"]["scripts"]
     budget = Budget(plan, authorized=authorized)
     decisions = {}

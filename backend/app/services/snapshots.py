@@ -107,12 +107,12 @@ def save_snapshot(db: Connection, *, actor_id: str, manifest: Manifest, packet: 
     return snap_id
 
 
-def load_snapshot(db: Connection, work_id: str, snap_id: int) -> ValidBatch:
-    params = {"work": work_id, "snap": snap_id}
+def load_snapshot(db: Connection, work_id: str, snap_id: int, *, evaluation: bool = False) -> ValidBatch:
+    params = {"work": work_id, "snap": snap_id, "evaluation": evaluation}
     snapshot = db.execute(text("""
         SELECT manifest_id, rule_version, check_level, manifest, source
         FROM snapshot s JOIN assignment w USING (work_id)
-        WHERE work_id = :work AND snap_id = :snap AND dataset <> 'eval'
+        WHERE work_id = :work AND snap_id = :snap AND (dataset = 'eval') = :evaluation
           AND s.manifest->>'class_id' = w.class_id
     """), params).one_or_none()
     if snapshot is None:
