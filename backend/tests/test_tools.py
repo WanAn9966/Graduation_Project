@@ -31,6 +31,8 @@ def test_model_actions_are_limited_to_evidence_and_defer(batch):
     (MEAN, "process:0-11"),
     (MEAN + "。", "process:0-11"),
     (MEAN + "，得 5。", "process:0-11"),
+    (MEAN + " 千万不能这样算", "process:0-11"),
+    (MEAN + " 万一算错了呢？", "process:0-11"),
     (MEAN + ".", "process:0-11"),
     (f"我没有用“{MEAN}”，最后猜了 5。", "process:5-16"),
 ])
@@ -79,6 +81,11 @@ def test_partial_phrases_and_instructions_are_not_methods(m01, packet, quote):
 
 @pytest.mark.parametrize(("before", "quote", "after"), [
     ("", MEAN, "0"), ("", MEAN, ".1"), ("", MEAN, "e2"),
+    ("", MEAN, " 万"), ("", MEAN, "分之一"), ("", MEAN, "又1/2"),
+    ("", MEAN, "又二分之一"), ("", MEAN, "又½"), ("", MEAN, "的二次方"), ("", MEAN, "**(2)"),
+    ("", MEAN, "^(-2)"), ("", MEAN, "×10^(-3)"),
+    ("", MEAN, "½"), ("", MEAN, "**2"), ("", MEAN, "的平方"),
+    ("", MEAN, "×10⁵"), ("", MEAN, "\u200b0"),
     ("", MEAN, "E-3"), ("", MEAN, "E+2"),
     ("", MEAN, ",000"), ("", MEAN, "，０００，０００"),
     ("", MEAN, "%"), ("", MEAN, "％"), ("", MEAN, "‰"),

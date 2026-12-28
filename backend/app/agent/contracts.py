@@ -184,6 +184,9 @@ class _Budget:
     observation: Observation | None = None
 
 
+CONTROLLER_VERSION = "bounded-v2"
+
+
 @dataclass(frozen=True, slots=True)
 class PointContext:
     scope: Scope
@@ -193,6 +196,7 @@ class PointContext:
     score: Decimal
     policy: Policy
     allow_method: bool
+    controller_version: str = CONTROLLER_VERSION
     _budget: _Budget = field(default_factory=_Budget, repr=False, compare=False)
 
     @property
@@ -227,16 +231,17 @@ class PointContext:
 
 
 def bind_point(batch: ValidBatch, mark: InitialMark, *, snap_id: int, run_id: int,
-               policy: Policy, allow_method: bool) -> PointContext:
+               policy: Policy, allow_method: bool, controller_version: str = CONTROLLER_VERSION) -> PointContext:
     """Only the authorized worker binds a verified mark. No selector comes from the model."""
     if (type(snap_id) is not int or snap_id <= 0 or type(run_id) is not int or run_id <= 0
+            or controller_version not in ("bounded-v1", CONTROLLER_VERSION)
             or type(allow_method) is not bool or mark.key not in batch.answers
             or batch.rule_version != policy.rule_version):
         raise ToolDenied("scope_violation")
     scope = Scope(work_id=batch.work_id, snap_id=str(snap_id), run_id=str(run_id),
                   sub_id=mark.sub_id, point_id=mark.point_id)
     return PointContext(scope, batch.rule_version, batch.points[mark.point_id],
-                        batch.answers[mark.key], mark.score, policy, allow_method)
+                        batch.answers[mark.key], mark.score, policy, allow_method, controller_version)
 
 
 def locate(ctx: PointContext, quote: str) -> Evidence:

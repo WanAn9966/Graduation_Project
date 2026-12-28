@@ -10,7 +10,7 @@ from .contracts import (
     CheckedCompare, Evidence, MethodSpec, ModelCandidate, Observation, PointContext, Propose,
     ToolDenied, Verdict, locate,
 )
-from .tools import _matches, _phrase
+from .tools import _FULLWIDTH, _matches, _phrase
 
 
 VERIFY_VERSION = "median-verifier-v1"
@@ -73,6 +73,8 @@ def _candidate(ctx: PointContext, evidence: Evidence) -> ModelCandidate | None:
     if process[:evidence.start].strip() not in _ADOPTION:
         return None
     suffix = process[evidence.end:].strip()
+    if ctx.controller_version != "bounded-v1":
+        suffix = suffix.translate(_FULLWIDTH)
     if suffix not in ("", "。", "."):
         result = _RESULT.fullmatch(suffix)
         if result is None or Decimal(result[1]) != ctx.answer.value_num:

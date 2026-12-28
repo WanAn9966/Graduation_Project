@@ -233,3 +233,15 @@ def test_replay_history_checks_pinned_plan_and_versions(teacher, packet_data, db
         """), {"rid": rid})
     r = teacher.get(f"/api/runs/{rid}")
     assert r.status_code == 409 and "private" not in r.text
+
+
+@pytest.mark.parametrize("field", ["method_limit", "eligible_points"])
+def test_replay_rejects_boolean_counts_before_scoring(teacher, packet_data, db_engine, field):
+    _, rid = enqueue(teacher, packet_data)
+    with db_engine.begin() as db:
+        db.execute(text(f"""
+            UPDATE analysis_run SET plan=jsonb_set(plan, '{{{field}}}', 'true')
+            WHERE run_id=:rid
+        """), {"rid": rid})
+    execute(db_engine, rid)
+    assert_failed(teacher, db_engine, rid, "snapshot_invalid")

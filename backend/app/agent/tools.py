@@ -1,6 +1,7 @@
 """Constrain actions and evidence to one bound point."""
 
 import re
+import unicodedata
 
 from pydantic import ValidationError
 
@@ -20,6 +21,17 @@ _FULLWIDTH = {code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)}
 _NUMBER = re.compile(
     r"[+−-]?(?:\d+(?:,\d{3}(?!\d))*(?:\.\d+)?|\.\d+)"
     r"(?:[eE^][+−-]?\d+|[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+|[/⁄]\d+)?[%‰‱]?"
+)
+
+
+# Keep the original expression for already frozen v1 observations.
+_EXTENDED_NUMBER = re.compile(
+    _NUMBER.pattern
+    # Distinguish a multiplier from the start of a caution such as “千万不要”.
+    + r"(?:万(?!一(?![十百千]))|亿|千(?!万[不别要])|百|分之"
+    r"|又(?:\d+[/⁄]\d+|[零一二三四五六七八九十\d]+分之)|又?[¼½¾⅐-⅞]"
+    r"|(?:的)?(?:[平立]方|[零一二三四五六七八九十\d]+次方)"
+    r"|(?:[×xX]10)?(?:\^|\*\*)(?:[+−-]?\d+|\([+−-]?\d+\))|[×xX]10[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)?"
 )
 
 
@@ -82,9 +94,17 @@ def _matches(ctx: PointContext, evidence: Evidence) -> tuple[MethodSpec, ...]:
     before = _phrase(process[:evidence.start])
     phrase = _phrase(evidence.quote)
     after = _phrase(process[evidence.end:])
+    numbers = _NUMBER
+    if ctx.controller_version != "bounded-v1":
+        # Check boundaries on a copy. Evidence offsets refer to the untouched original.
+        numbers = _EXTENDED_NUMBER
+        before, phrase, after = (
+            "".join(c for c in part if unicodedata.category(c) != "Cf")
+            for part in (before, phrase, after)
+        )
     start = len(before)
     end = start + len(phrase)
-    for number in _NUMBER.finditer(before + phrase + after):
+    for number in numbers.finditer(before + phrase + after):
         if number.start() < start < number.end() or number.start() < end < number.end():
             return ()
     return tuple(m for m in ctx.policy.methods if any(

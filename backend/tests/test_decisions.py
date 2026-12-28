@@ -312,11 +312,12 @@ def test_whole_replay_stops_at_sixty_and_still_checks_the_last_equation(m01, pac
 
 
 @pytest.mark.parametrize("code", ["T-77", "T_77", "T/7701", "T:7701", "T#7701", "小组7701"])
-def test_separated_roster_identifier_is_still_private(m01, packet, code):
+@pytest.mark.parametrize("following", [", ", " 5, ", "-5, ", "_5, "])
+def test_separated_roster_identifier_is_still_private(m01, packet, code, following):
     from app.domain.imports import validate
 
     m01.submitted[1].sub_id = packet.submissions[1].sub_id = code
-    packet.submissions[0].answers[1].process = code + ", " + COMPARE["quote"]
+    packet.submissions[0].answers[1].process = code + following + COMPARE["quote"]
     batch = validate(m01, packet)
     plan = plan_run(batch, load_policy())
     model = ReplayGateway([COMPARE])
@@ -331,3 +332,23 @@ def test_rebound_replay_denial_has_a_verifiable_trace(batch):
     second = decide(ctx, ReplayGateway([COMPARE]), budget)
     assert second.stop == "budget_denied"
     assert checked_trace(ctx, second)["model_calls"] == 0
+
+
+def test_number_continuation_stops_before_review_and_old_trace_is_still_readable(m01, packet):
+    from app.domain.imports import validate
+
+    packet.submissions[0].answers[1].process = COMPARE["quote"] + "万"
+    batch = validate(m01, packet)
+    ctx = point(batch)
+    model = ReplayGateway([COMPARE, PROPOSE])
+    result = decide(ctx, model, Budget())
+    assert (result.stop, model.calls, result.comparisons) == ("no_match", 1, 1)
+    assert result.score == 0 and result.candidate is None
+    assert checked_trace(ctx, result)["stop"] == "no_match"
+
+    legacy = replace(point(batch), controller_version="bounded-v1")
+    old = decide(legacy, ReplayGateway([COMPARE, PROPOSE]), Budget())
+    assert old.stop == "context_conflict" and old.trace["model_calls"] == 2
+    assert checked_trace(legacy, old)["stop"] == "context_conflict"
+    with pytest.raises(ScoreFault):
+        checked_trace(ctx, old)

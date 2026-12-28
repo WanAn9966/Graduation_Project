@@ -55,7 +55,9 @@ def test_feedback_uses_prompt_parameters_and_actual_offsets_even_after_renumberi
     assert ctx.method_checks == 1 and ctx.score == 0
 
 
-@pytest.mark.parametrize("process", [MEAN, MEAN + "。", MEAN + "，得 5。", "我" + MEAN + "。"])
+@pytest.mark.parametrize("process", [
+    MEAN, MEAN + "。", MEAN + "，得 5。", "我" + MEAN + "。", MEAN + "，得５。", MEAN + "，得５．０。",
+])
 def test_explicit_method_and_consistent_result_support_a_candidate(m01, packet, process):
     packet.submissions[0].answers[1].process = process
     ctx = context(validate(m01, packet))

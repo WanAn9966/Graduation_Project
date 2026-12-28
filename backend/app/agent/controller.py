@@ -131,9 +131,13 @@ def restricted_texts(texts, identifiers: Set[str]) -> bool:
             return True
         if not identifiers:
             continue
-        if any(code in compact and re.search(r"(?<![a-z0-9])" + re.escape(code) + r"(?![a-z0-9])", compact)
-               for code in literal_ids):
-            return True
+        for code in literal_ids:
+            if code in compact:
+                # Ignore internal separators but retain the boundaries around the identifier.
+                spaced = screened.translate(dict.fromkeys(_SEPARATORS, " "))
+                pattern = r"\s*".join(map(re.escape, code))
+                if re.search(r"(?<![a-z0-9])" + pattern + r"(?![a-z0-9])", spaced):
+                    return True
         # A separator can split an identifier or end it. Match only whole alphanumeric runs.
         candidates = set()
         end = 0

@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..domain.imports import Id, ImportFault, Text, ValidBatch, decode_record
 from ..domain.report import ScoreFault
-from .contracts import Candidate, ModelCandidate, ToolDenied, bind_point
+from .contracts import CONTROLLER_VERSION, Candidate, ModelCandidate, ToolDenied, bind_point
 from .controller import Budget, RunPlan, decide, plan_run
 from .diagnosis import _digest, frozen_policy
 from .gateway import ReplayGateway, create_gateway
@@ -55,7 +55,7 @@ def freeze_replay(batch: ValidBatch, policy, plan: dict, versions: dict) -> None
     plan.update(**run.limits(), replay=private, replay_digest=_digest(private),
                 model_calls=min(run.request_limit, len(run.eligible) * run.point_limit),
                 eligible_points=len(run.eligible))
-    versions.update(plan="full-v3", replay=library.version, verifier=VERIFY_VERSION, controller="bounded-v1")
+    versions.update(plan="full-v3", replay=library.version, verifier=VERIFY_VERSION, controller=CONTROLLER_VERSION)
 
 
 def _check_scripts(scripts, batch, run):
@@ -77,7 +77,7 @@ def replay_plan(job, batch, policy, *, historical: bool = False) -> RunPlan:
             or job.versions.get("scoring") != batch.rule_version
             or job.versions.get("report") != "coverage-v1"
             or job.versions.get("verifier") != VERIFY_VERSION
-            or job.versions.get("controller") != "bounded-v1"
+            or job.versions.get("controller") not in ("bounded-v1", CONTROLLER_VERSION)
             or job.versions.get("replay") != "statistics-replay-v1"):
         raise ImportFault("回放计划或版本不一致")
     if historical:
@@ -92,11 +92,12 @@ def replay_plan(job, batch, policy, *, historical: bool = False) -> RunPlan:
         run = RunPlan(tuple(batch.answers), tuple(k for k in batch.answers if k in eligible))
     else:
         run = plan_run(batch, policy)
+    counts = run.limits()
+    counts["model_calls"] = min(run.request_limit, len(run.eligible) * run.point_limit)
+    counts["eligible_points"] = len(run.eligible)
     if (data.get("order") != [list(k) for k in run.order]
             or data.get("eligible") != [list(k) for k in run.eligible]
-            or any(job.plan.get(k) != v for k, v in run.limits().items())
-            or job.plan.get("model_calls") != min(run.request_limit, len(run.eligible) * run.point_limit)
-            or job.plan.get("eligible_points") != len(run.eligible)):
+            or any(type(job.plan.get(k)) is not int or job.plan[k] != v for k, v in counts.items())):
         raise ImportFault("回放顺序或预算不一致")
     _check_scripts(data.get("scripts"), batch, run)
     return run
@@ -112,7 +113,7 @@ def run_replay(job, batch, marks, authorized):
     for key in plan.order:
         mark = by_key[key]
         ctx = bind_point(batch, mark, snap_id=job.snap_id, run_id=job.run_id,
-                         policy=policy, allow_method=True)
+                         policy=policy, allow_method=True, controller_version=job.versions["controller"])
         # No matching approved input means an empty transport, never a guessed response.
         gateway = create_gateway("replay", replies=scripts.get(_material(batch, key), []))
         result = decide(ctx, gateway, budget)
@@ -125,7 +126,7 @@ def run_replay(job, batch, marks, authorized):
 def teacher_replay(job, batch, mark, stored, policy) -> dict:
     """Validate stored evidence without sending a request or charging a second method call."""
     ctx = bind_point(batch, mark, snap_id=job.snap_id, run_id=job.run_id,
-                     policy=policy, allow_method=False)
+                     policy=policy, allow_method=False, controller_version=job.versions["controller"])
     trace = checked_trace(ctx, stored)
     candidate = None
     if stored.outcome == "model":
