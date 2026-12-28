@@ -64,6 +64,7 @@ class Point(_Record):
     standard: StoredStr
     max_score: StoredStr
     methods: list[Method] | None = None
+    practice_template: Literal["mean_median_three_v1"] | None = None
 
 
 class Answer(_Record):

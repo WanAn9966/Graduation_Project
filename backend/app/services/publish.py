@@ -1,16 +1,27 @@
 """Freeze one confirmed revision and resolve reports through the assignment's current release."""
 
+from decimal import Decimal
+from typing import Annotated
+
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
+from pydantic import StringConstraints
 from sqlalchemy import Connection, text
 
 from ..api.session import Actor
+from ..domain.imports import Id
 from . import drafts
 from .access import require_work
 
 
 class Publish(drafts.Request):
     expected_rev: drafts.Revision
+
+
+class Practice(drafts.Form):
+    point_id: Id
+    release_no: drafts.Revision
+    answer: Annotated[str, StringConstraints(pattern=r"^[+-]?[0-9]+(?:\.[0-9]+)?$")]
 
 
 def _freeze_personal(db, row, batch, items, report):
@@ -85,6 +96,17 @@ _CURRENT = """
         AND r.purpose='official' AND r.state='succeeded' AND (r.mode<>'replay' OR s.dataset='demo')
 """
 _SCOPE = " WHERE a.work_id=:work AND a.class_id=:class_id"
+_PERSONAL = _CURRENT + """
+    JOIN personal_report p ON p.draft_id=d.draft_id AND p.snap_id=d.snap_id
+    JOIN submission b ON b.snap_id=p.snap_id AND b.sub_id=p.sub_id
+"""
+_OWNER = """
+    JOIN member m ON m.user_id=b.student_user_id AND m.student_code=b.student_code
+        AND m.class_id=a.class_id AND m.enabled AND m.role='student'
+        AND m.user_id=:uid AND m.session_version=:version
+"""
+_TEMPLATE = "mean_median_three_v1"
+_TEMPLATE_PROMPT = "计算 2、4、9 的中位数。"
 
 
 def current_release(db: Connection, work_id: str, class_id: str, *, include_report=False):
@@ -110,21 +132,38 @@ def published_class(actor: Actor, work_id: str, *, db: Connection) -> dict:
     return result
 
 
+def _owner(actor: Actor) -> dict:
+    if actor.role != "student":
+        raise HTTPException(403, "请使用学生账号查询本人反馈")
+    return dict(uid=actor.user_id, version=actor.session_version)
+
+
+def _practice_templates(manifest: dict, items: list[dict]) -> dict:
+    points = {point["point_id"]: point for point in manifest["points"]}
+    matching_questions = {
+        question["question_id"] for question in manifest["questions"]
+        if question["kind"] == "numeric" and question["prompt"] == _TEMPLATE_PROMPT
+    }
+    templates = {}
+    for item in items:
+        point = points.get(item["point_id"])
+        if (point and point.get("practice_template") == _TEMPLATE and point["standard"] == "4"
+                and item["question_id"] == point["question_id"] in matching_questions
+                and item["prompt"] == _TEMPLATE_PROMPT):
+            templates[item["point_id"]] = _TEMPLATE
+    return templates
+
+
 def personal(actor: Actor, work_id: str, *, db: Connection, sub_id: str | None = None) -> dict:
-    query = "SELECT d.release_no, d.published_at, p.payload " + _CURRENT + """
-        JOIN personal_report p ON p.draft_id=d.draft_id AND p.snap_id=d.snap_id
-        JOIN submission b ON b.snap_id=p.snap_id AND b.sub_id=p.sub_id
-    """
+    query = """
+        SELECT d.release_no, d.published_at, p.payload,
+            CASE WHEN s.dataset='demo' AND s.manifest->>'purpose'='design_example'
+                 THEN s.manifest END AS template_manifest
+    """ + _PERSONAL
     params = dict(work=work_id, class_id=actor.class_id)
     if sub_id is None:
-        if actor.role != "student":
-            raise HTTPException(403, "请使用学生账号查询本人反馈")
-        query += """
-            JOIN member m ON m.user_id=b.student_user_id AND m.student_code=b.student_code
-                AND m.class_id=a.class_id AND m.enabled AND m.role='student'
-                AND m.user_id=:uid AND m.session_version=:version
-        """ + _SCOPE
-        params.update(uid=actor.user_id, version=actor.session_version)
+        query += _OWNER + _SCOPE
+        params.update(_owner(actor))
     else:
         require_work(actor, work_id, "review", db=db, lock="read")
         query += _SCOPE + " AND b.sub_id=:sub"
@@ -132,5 +171,31 @@ def personal(actor: Actor, work_id: str, *, db: Connection, sub_id: str | None =
     row = db.execute(text(query), params).one_or_none()
     if row is None:
         raise HTTPException(404, "未找到可查看的已发布反馈")
-    return dict(work_id=work_id, release_no=row.release_no, published_at=row.published_at.isoformat(),
-                report=row.payload["report"], items=row.payload["items"])
+    items = row.payload["items"]
+    result = dict(work_id=work_id, release_no=row.release_no, published_at=row.published_at.isoformat(),
+                  report=row.payload["report"], items=items)
+    if row.template_manifest is not None:
+        templates = _practice_templates(row.template_manifest, items)
+        if templates:
+            result["practice_templates"] = templates
+            concepts = row.template_manifest["concepts"]
+            result["concept_names"] = {item["concept_id"]: concepts[item["concept_id"]] for item in items}
+    return result
+
+
+def check_practice(actor: Actor, work_id: str, request: Practice, *, db: Connection) -> dict:
+    row = db.execute(text("""
+        SELECT d.release_no, p.payload->'items' AS items, criterion.standard
+    """ + _PERSONAL + _OWNER + """
+        LEFT JOIN point criterion ON criterion.snap_id=p.snap_id AND criterion.point_id=:point
+            AND d.release_no=:release
+    """ + _SCOPE), dict(work=work_id, class_id=actor.class_id, point=request.point_id,
+                         release=request.release_no, **_owner(actor))).one_or_none()
+    if row is None:
+        raise HTTPException(404, "未找到可查看的已发布反馈")
+    if row.release_no != request.release_no:
+        raise HTTPException(409, "反馈已更新，请重新加载后再补练")
+    item = next((item for item in row.items if item["point_id"] == request.point_id), None)
+    if row.standard is None or item is None or Decimal(item["score"]) >= Decimal(item["max_score"]):
+        raise HTTPException(404, "未找到可补练的评分点")
+    return {"correct": Decimal(request.answer) == row.standard}

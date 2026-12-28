@@ -62,7 +62,9 @@ def test_public_projection_excludes_rejected_candidate_and_other_answers(teacher
         assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
         value = response.json()
     assert value == read(teacher, PERSON)
-    assert set(value) == {"work_id", "release_no", "published_at", "report", "items"}
+    assert set(value) == {"work_id", "release_no", "published_at", "report", "items", "practice_templates", "concept_names"}
+    assert value["practice_templates"] == {"Q2": "mean_median_three_v1"}
+    assert value["concept_names"] == {"K1": "算术平均数", "K2": "中位数"}
     assert value["work_id"] == "W01" and value["release_no"] == 1 and value["published_at"]
     assert [i["point_id"] for i in value["items"]] == ["Q1", "Q2", "Q3a", "Q3b"]
     for row in value["items"]:
