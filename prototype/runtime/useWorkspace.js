@@ -2,6 +2,7 @@ import {computed,onScopeDispose,ref,shallowRef} from 'vue'
 import {createHttp} from './http.js'
 import {createSelection,followRun,inProgress,loadWorkspace,openDraft,startRun} from './workspace.js'
 import {identifier,requireData} from './shapes.js'
+import {saveItem,confirmItems,publishDraft,checkReviewReceipt} from './commands.js'
 
 export function useWorkspace(){
   const api=createHttp()
@@ -9,7 +10,7 @@ export function useWorkspace(){
   const actor=shallowRef(null), ready=ref(false), busy=ref(false)
   const works=shallowRef([]), workId=ref(''), space=shallowRef(null)
   const error=ref(''), message=ref(''), trial=shallowRef(null)
-  const retry=shallowRef(null)
+  const retry=shallowRef(null), reviewStale=ref(false)
   const teacher=computed(()=>actor.value?.role==='teacher')
   const workKey=()=>JSON.stringify(['work',actor.value.user_id,actor.value.class_id])
   const snapshotKey=id=>JSON.stringify(['snapshot',actor.value.user_id,actor.value.class_id,id])
@@ -28,6 +29,7 @@ export function useWorkspace(){
     workId.value=''
     ready.value=false
     retry.value=null
+    reviewStale.value=false
     trial.value=null
     message.value=''
   }
@@ -198,6 +200,7 @@ export function useWorkspace(){
       if(historical)sessionStorage.setItem(snapshotKey(id),snapId)
       else sessionStorage.removeItem(snapshotKey(id))
       space.value={...data,historical}
+      reviewStale.value=false
       busy.value=false
       if(inProgress(data.run))observe(id,data.run.run_id,data.snapshot.snap_id,historical)
       return space.value
@@ -292,7 +295,52 @@ export function useWorkspace(){
     })
   }
 
+  async function reviewWrite(op,target,payload){
+    const origin=space.value
+    if(!teacher.value||busy.value||reviewStale.value||inProgress(origin?.run)||
+      !origin?.activeDraftId||origin.activeDraftId!==target.draftId){
+      return {ok:false,error:'当前复核稿已变化，请重新打开。'}
+    }
+    const identity=actor.value
+    const {draftId,rev}=target
+    const requestId=target.requestId??crypto.randomUUID()
+    const reload=()=>select(origin.work.work_id,origin.snapshot.snap_id,origin.historical)
+    const scopeStillOpen=()=>actor.value===identity&&workId.value===origin.work.work_id&&
+      space.value?.snapshot?.snap_id===origin.snapshot.snap_id
+    error.value=''
+    message.value=''
+    busy.value=true
+    try{
+      return await selection.run(signal=>{
+        if(op==='save')return saveItem(api,draftId,rev,requestId,payload,signal)
+        if(op==='publish')return publishDraft(api,draftId,rev,requestId,signal)
+        return confirmItems(api,draftId,rev,requestId,payload.scope,payload.items,signal)
+      },async receipt=>{
+        checkReviewReceipt(receipt,op,target,payload,origin)
+        reviewStale.value=true
+        const loaded=await reload()
+        if(actor.value===identity&&workId.value===origin.work.work_id){
+          return {ok:true,receipt,needsReload:!loaded}
+        }
+        return {ok:false,error:'服务器已确认操作。请重新打开原作业核对结果。'}
+      })??{ok:false,error:'页面已切换，请重新查看复核稿。'}
+    }catch(e){
+      if(e.status===409){
+        const loaded=await reload()
+        return {ok:false,conflict:true,error:e.message,currentDraft:loaded?.draft}
+      }
+      if(e.status===401||e.status===403||e.status===404){
+        if(e.status===401)fail(e)
+        else await reload()
+        return {ok:false,error:e.message}
+      }
+      if(scopeStillOpen())busy.value=false
+      const uncertain=e.status===undefined||e.status>=500||e.status>=200&&e.status<300
+      return {ok:false,error:e.message,...(uncertain?{requestId}:{})}
+    }
+  }
+
   onScopeDispose(()=>{sessionRequest?.abort();selection.cancel();poll.cancel();channel.close()})
-  return {api,actor,ready,busy,error,teacher,works,workId,space,trial,message,retry,
-    restore,login,logout,select,refresh,latest,upload,preview,start,createDraft,fail}
+  return {api,actor,ready,busy,error,teacher,works,workId,space,trial,message,retry,reviewStale,
+    restore,login,logout,select,refresh,latest,upload,preview,start,createDraft,reviewWrite,fail}
 }

@@ -7,7 +7,7 @@ import StatsBars from './StatsBars.vue'
 const props=defineProps({
  reviewing:Boolean, state:Object, people:Array, list:Array, active:Object, pending:Array, normalCount:Number,
  filters:Object, stat:Object, edition:String, stepLabel:String, buffers:Object,
- catalog:Object, conceptStats:Array, connected:Boolean
+ catalog:Object, conceptStats:Array, connected:Boolean, writable:Boolean, busy:Boolean
 })
 const emit=defineEmits(['reviewCurrent','filter','choose','review','board','student','bulk','accept','next','open'])
 const current=computed(()=>props.list.length?props.active:null)
@@ -59,7 +59,7 @@ function key(e){
  if(!mobileList.value&&e.key==='Enter'&&(e.target===document.body||e.target.tagName==='MAIN')){
   e.preventDefault()
   if(!props.reviewing)emit('reviewCurrent')
-  else if(!props.connected&&!current.value.ok)emit('accept')
+  else if((!props.connected||props.writable)&&!props.busy&&!current.value.ok)emit('accept')
  }
 }
 function keepVisible(){
@@ -115,7 +115,7 @@ onBeforeUnmount(()=>{
    </button>
    <p class="quiet" v-if="!list.length">当前列表为空</p>
   </div>
-  <button class="bulk-btn" v-if="!connected&&normalCount" @click="emit('bulk')"><ListChecks/>批量确认全班 {{normalCount}} 项</button>
+  <button class="bulk-btn" v-if="(!connected||writable)&&normalCount"  :disabled="busy" @click="emit('bulk')"><ListChecks/>批量确认全班 {{normalCount}} 项</button>
   <div class="keynote"><kbd><ArrowUp/></kbd><kbd><ArrowDown/></kbd> 切换作答</div>
  </aside>
  <section v-if="!reviewing&&ledger" class="center ledger-center" :inert="mobileList">
@@ -156,7 +156,7 @@ onBeforeUnmount(()=>{
   <div class="bottom-center">
    <button @click="emit('open','trace')"><Workflow/>分析轨迹</button>
    <span class="paper-foot">{{catalog.paperSource}}</span>
-   <button v-if="reviewing&&!connected" @click="emit('open','history')"><History/>修订记录</button>
+   <button v-if="reviewing&&(!connected||!state.initial)" @click="emit('open','history')"><History/>修订记录</button>
    <button v-if="!reviewing" class="paper-review" :class="{pending:!current.ok}" @click="emit('reviewCurrent')">{{connected||state.locked?'查看评分':current.ok?'查看复核结果':'复核此项'}}<ArrowRight/></button>
   </div>
  </section>
@@ -167,7 +167,7 @@ onBeforeUnmount(()=>{
   <button class="plain" v-if="filters.term||filters.question!=='all'" @click="filter({question:'all',term:''})">清空筛选</button>
   <button v-else class="plain" @click="filter({mode:'all'})">查看全部评分项</button>
   <button v-if="!reviewing" class="plain" @click="ledger=true">学生成绩册</button>
-  <button v-if="reviewing&&!connected" class="solid" @click="emit('next')">{{stepLabel}}</button>
+  <button v-if="reviewing&&(!connected||writable)" class="solid"  :disabled="busy" @click="emit('next')">{{stepLabel}}</button>
  </section>
  <aside v-if="!reviewing" class="notes overview" :inert="mobileList">
   <div class="between"><h2>作业概况</h2><small>{{edition}}</small></div>
@@ -192,9 +192,9 @@ onBeforeUnmount(()=>{
    <div class="between summary-title"><h3>知识点表现</h3><button class="link" @click="emit('board')">学情看板<ArrowUpRight/></button></div>
    <StatsBars :data="conceptStats" @open="emit('board',$event)"/>
   </section>
-  <div class="action" v-if="!connected||current">
-   <button v-if="!connected&&normalCount" class="plain" @click="emit('bulk')"><ListChecks/>批量确认全班 {{normalCount}} 项</button>
-   <button class="solid primary" @click="connected||current&&!current.ok?emit('reviewCurrent'):emit('next')">{{connected?'查看本项评分':stepLabel}} <ArrowRight/></button>
+  <div class="action" v-if="!connected||current||writable">
+   <button v-if="(!connected||writable)&&normalCount" class="plain"  :disabled="busy" @click="emit('bulk')"><ListChecks/>批量确认全班 {{normalCount}} 项</button>
+   <button class="solid primary"  :disabled="busy" @click="connected&&!writable||current&&!current.ok?emit('reviewCurrent'):emit('next')">{{connected&&!writable?'查看本项评分':stepLabel}} <ArrowRight/></button>
   </div>
  </aside>
  <aside v-else-if="current" class="notes decision" :inert="mobileList" ref="decision" tabindex="-1" aria-label="评分与反馈">

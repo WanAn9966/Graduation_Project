@@ -1,5 +1,5 @@
 <script setup>
-import {computed,ref,reactive,watch,onMounted,onBeforeUnmount,nextTick,defineAsyncComponent} from 'vue'
+import {computed,ref,shallowRef,reactive,watch,onMounted,onBeforeUnmount,nextTick,defineAsyncComponent} from 'vue'
 import {Origami,LayoutDashboard,ChartColumn,Inbox,BookOpen,FolderOpen,LogOut,
         ArrowRight,RefreshCw,Workflow,X,FileCheck2} from 'lucide-vue-next'
 import {useWorkspace} from './runtime/useWorkspace.js'
@@ -9,11 +9,14 @@ import SessionForm from './SessionForm.vue'
 import ImportPanel from './ImportPanel.vue'
 import TeacherDesk from './TeacherDesk.vue'
 import PublicReport from './PublicReport.vue'
+import ConnectedReview from './ConnectedReview.vue'
+import ReviewEditDialog from './ReviewEditDialog.vue'
+import {confirmableBatch} from './runtime/commands.js'
 
 const Board=defineAsyncComponent(()=>import('./Board.vue'))
 
-const {api,actor,teacher,works,workId,space,busy,ready,error,message,trial,retry,restore,
-  login,logout,select,refresh,latest,upload,preview,start,createDraft,fail}=useWorkspace()
+const {api,actor,teacher,works,workId,space,busy,ready,error,message,trial,retry,reviewStale,restore,
+  login,logout,select,refresh,latest,upload,preview,start,createDraft,reviewWrite,fail}=useWorkspace()
 const nav=[
   {key:'home',name:'工作台',icon:LayoutDashboard},
   {key:'board',name:'学情看板',icon:ChartColumn},
@@ -23,6 +26,11 @@ const nav=[
 const page=ref('home'),panel=ref(false),trace=ref(),head=ref(),trigger=ref()
 let panelOpener
 const selected=ref(null),kind=ref('all'),previewStudent=ref(null)
+const reviewAction=ref(), reviewModal=ref(), reviewStatus=ref(''), reviewError=ref('')
+const historyDialog=ref(), previewDraftStudent=ref('')
+const draftPreview=computed(()=>view.value?.people.find(person=>person.student===previewDraftStudent.value))
+const itemHistory=computed(()=>draft.value?.events.filter(event=>event.action==='edit'&&
+  event.params.sub_id===current.value?.subId&&event.params.point_id===current.value?.pointId)??[])
 const boardSelection=reactive({student:null,band:null})
 const filters=reactive({mode:'pending',question:'all',term:''})
 const showRun=ref(false),offline=ref(!navigator.onLine)
@@ -30,7 +38,24 @@ const viewingRun=computed(()=>showRun.value&&Boolean(space.value?.runView))
 const view=computed(()=>viewingRun.value?space.value.runView:space.value?.view)
 const viewScope=computed(()=>view.value?JSON.stringify([workId.value,space.value.snapshot.snap_id]):null)
 const pending=computed(()=>view.value?view.value.rows.filter(r=>!r.ok):[])
-const filtered=computed(()=>view.value?queueRows(view.value.rows,view.value.people,filters):[])
+const draft=computed(()=>viewingRun.value?null:space.value?.draft)
+const writable=computed(()=>teacher.value&&Boolean(draft.value?.draft_id)&&
+  draft.value.draft_id===space.value.activeDraftId&&!reviewStale.value&&!inProgress(space.value.run))
+const normalRows=computed(()=>writable.value?confirmableBatch(pending.value):[])
+const stepLabel=computed(()=>{
+  if(!writable.value)return '查看评分'
+  if(pending.value.length)return '继续复核'
+  if(draft.value.checks.can_publish)return '发布反馈'
+  return '确认整稿'
+})
+const editSession=shallowRef(null)
+const editingItem=computed(()=>editSession.value?.row.id)
+const filtered=computed(()=>{
+  if(!view.value)return []
+  const rows=queueRows(view.value.rows,view.value.people,filters)
+  const opened=view.value.rows.find(r=>r.id===editingItem.value)
+  return opened&&!rows.some(r=>r.id===opened.id)?[opened,...rows]:rows
+})
 const current=computed(()=>filtered.value.find(r=>r.id===selected.value)??filtered.value[0])
 const state=computed(()=>({
   published:space.value?.release?.snap_id===space.value?.snapshot?.snap_id && Boolean(space.value?.release),
@@ -77,6 +102,8 @@ function route(){
   if(page.value!==target.key){
     panel.value=false
     trace.value?.close()
+    historyDialog.value?.close()
+    closeReviewAction()
   }
   page.value=target.key
   if(location.hash!=='#'+target.key)history.replaceState(null,'','#'+target.key)
@@ -115,14 +142,104 @@ function feedback(student){
   previewStudent.value=student
 }
 function next(){
+  if(!writable.value){
+    go('review')
+    return
+  }
   if(pending.value.length){
     Object.assign(filters,{mode:'pending',question:'all',term:''})
     selected.value=null
+    go('review')
+    return
   }
-  go('review')
+  openReviewAction(draft.value.checks.can_publish?'publish':'all')
+}
+
+const reviewTarget=()=>({draftId:draft.value.draft_id,rev:draft.value.rev})
+function itemKey(row){return {sub_id:row.subId,point_id:row.pointId}}
+const actionTitles={single:'确认评分项',batch:'批量确认',all:'确认整稿',publish:'发布学习反馈'}
+function showFailure(result){
+  reviewError.value=result.conflict?'稿件已更新，请核对当前修订后重试。'+result.error:result.error
+}
+
+function openReviewAction(kind,row){
+  if(!writable.value||busy.value)return
+  const rows=kind==='single'?[row]:kind==='batch'?normalRows.value:[]
+  if(kind==='batch'&&!rows.length)return
+  reviewError.value=''
+  previewDraftStudent.value=current.value?.student??view.value.people[0].student
+  reviewAction.value={...reviewTarget(),kind,items:rows.map(itemKey),count:rows.length}
+  nextTick(()=>reviewModal.value?.showModal())
+}
+function closeReviewAction(force=false){
+  if(busy.value&&!force)return
+  reviewAction.value=null
+  reviewModal.value?.close()
+}
+
+async function applyReviewAction(){
+  const action=reviewAction.value
+  if(!action||busy.value||!writable.value)return
+  const {kind,items}=action
+  reviewError.value=''
+  const result=await reviewWrite(kind==='publish'?'publish':'confirm',action,{scope:kind,items})
+  if(reviewAction.value!==action)return
+  if(result.ok){
+    reviewStatus.value=kind==='publish'?'已发布第 '+result.receipt.release_no+' 版。':
+      kind==='all'?'整稿已确认。':'已确认 '+items.length+' 个评分项。'
+    if(result.needsReload)reviewStatus.value+='请重新加载工作区查看最新状态。'
+    closeReviewAction(true)
+  }else{
+    showFailure(result)
+    if(result.requestId)reviewAction.value={...action,requestId:result.requestId}
+    else closeReviewAction(true)
+  }
+}
+
+async function accept(row){
+  if(!writable.value||busy.value||row.ok)return
+  reviewError.value=''
+  const target=reviewTarget()
+  const later=filtered.value.slice(filtered.value.findIndex(item=>item.id===row.id)+1).find(item=>!item.ok)
+  const result=await reviewWrite('confirm',target,{scope:'single',items:[itemKey(row)]})
+  if(result.ok){
+    if(later)selected.value=later.id
+    reviewStatus.value='该评分项已确认。'+(result.needsReload?'请重新加载工作区查看最新状态。':'')
+  }else if(result.requestId){
+    reviewAction.value={...target,kind:'single',items:[itemKey(row)],count:1,requestId:result.requestId}
+    showFailure(result)
+    nextTick(()=>reviewModal.value?.showModal())
+  }else showFailure(result)
+}
+
+const editingScope=computed(()=>{
+  const session=editSession.value
+  return Boolean(session&&session.actor===actor.value&&session.work===workId.value&&
+    session.snap===space.value?.snapshot?.snap_id&&session.draft.draft_id===draft.value?.draft_id)
+})
+const editedRow=computed(()=>editingScope.value
+  ?view.value?.rows.find(row=>row.id===editSession.value.row.id)??editSession.value.row
+  :editSession.value?.row)
+
+async function saveChange(change,rev,requestId){
+  const session=editSession.value
+  if(!writable.value||!editingScope.value||session.row.subId!==change.sub_id||session.row.pointId!==change.point_id)
+    return {ok:false,error:'当前复核稿已变化，请重新打开。'}
+  const result=await reviewWrite('save',{draftId:session.draft.draft_id,rev,requestId},change)
+  if(result.ok)reviewStatus.value=result.receipt.impact
+    ? '评分项 '+result.receipt.impact.score.join(' → ')+' 分，班级 '+result.receipt.impact.class_earned.join(' → ')+' 分。'
+    : '修订已保存，请核对确认状态。'
+  if(result.ok&&result.needsReload)reviewStatus.value+='请重新加载工作区查看最新状态。'
+  return result
+}
+
+function locateBlocker(item){
+  const row=view.value?.rows.find(r=>r.subId===item.sub_id&&r.pointId===item.point_id)
+  closeReviewAction()
+  if(row)review(row.id)
 }
 function openPanel(event){
-  panelOpener=event.currentTarget
+  panelOpener=event?.currentTarget
   panel.value=true
 }
 function closePanel(){
@@ -134,10 +251,38 @@ function showResult(initial){
   panel.value=false
   go('home')
 }
+function openEdit(row,event){
+  if(!writable.value||busy.value||editSession.value)return
+  selected.value=row.id
+  editSession.value={row,draft:draft.value,snap:space.value.snapshot.snap_id,work:workId.value,
+    actor:actor.value,opener:event.currentTarget}
+}
+function closeEdit(){
+  const opener=editSession.value?.opener
+  editSession.value=null
+  nextTick(()=>(opener?.isConnected?opener:head.value)?.focus())
+}
+async function reloadEditor(){
+  const session=editSession.value
+  if(!session||session.actor!==actor.value||workId.value!==session.work)
+    return {ok:false,error:'当前作业已切换，请重新打开原复核稿。'}
+  const data=await select(session.work,session.snap,space.value?.historical??true)
+  return data?{ok:true}:{ok:false,error:error.value}
+}
+watch(()=>draft.value?.draft_id,()=>{
+  closeReviewAction(true)
+})
 function showTrace(){
   if(current.value)trace.value.showModal()
 }
+function openDeskDetail(name){
+  if(name==='history'&&draft.value)historyDialog.value.showModal()
+  else showTrace()
+}
 watch(viewScope,()=>{
+  closeReviewAction(true)
+  reviewStatus.value=''
+  reviewError.value=''
   showRun.value=false
   reset(view.value)
 })
@@ -150,6 +295,10 @@ watch(view,data=>{
 })
 watch(actor,user=>{
   panel.value=false
+  editSession.value=null
+  closeReviewAction(true)
+  reviewStatus.value=''
+  reviewError.value=''
   if(user)route()
   else{
     trace.value?.close()
@@ -198,6 +347,8 @@ onBeforeUnmount(()=>{
   <div v-if="error&&!panel" class="workspace-error" role="alert">
    <span>{{error}}</span><button class="plain" @click="retry?retry():refresh()">{{retry?'重试上次操作':'重新加载'}}</button>
   </div>
+  <div v-if="reviewError&&!reviewAction" class="workspace-error" role="alert">{{reviewError}}</div>
+  <div v-if="reviewStatus" class="review-status" role="status">{{reviewStatus}}</div>
   <section v-if="!works.length" class="empty-work">
    <h1>{{busy?'正在获取作业…':error?'作业加载失败':'暂无可访问的作业'}}</h1>
    <button v-if="!busy&&!error" class="plain" @click="restore()"><RefreshCw/>刷新</button>
@@ -227,23 +378,19 @@ onBeforeUnmount(()=>{
     :list="filtered" :active="current" :pending="pending" :filters="filters" :stat="view.stat"
     :edition="edition" :concept-stats="view.conceptStats"
     @review-current="go('review')" @filter="Object.assign(filters,$event)" @choose="selected=$event"
-    @review="review" @board="board" @student="feedback" @open="showTrace">
-   <template #review="{row}">
-    <div class="between"><h2>评分与反馈</h2><small>{{edition}}</small></div>
-    <div class="between field"><b>本项得分</b><strong>{{row.score}} / {{row.max}}</strong></div>
-    <div class="reason"><b>公开评分依据</b><p>{{row.publicBasis}}</p></div>
-    <p>{{row.blank?'未作答':row.score===row.max?'已得满分':row.cause||'无法归因'}}</p>
-    <p v-if="row.evidence" class="row-evidence">原文「{{row.evidence.quote}}」</p>
-    <div class="feedback"><b>{{state.initial?'建议草案':'给学生的评语'}}</b><p>{{row.advice||'尚无评语'}}</p></div>
-    <div class="action">
-     <button v-if="state.initial" class="solid" @click="openPanel">管理复核稿</button>
-     <button v-else class="plain" @click="showTrace"><Workflow/>查看分析轨迹</button>
-    </div>
+    :writable="writable" :normal-count="normalRows.length" :step-label="stepLabel" :busy="busy"
+    @review="review" @board="board" @student="feedback" @open="openDeskDetail"
+    @accept="accept(current)" @bulk="openReviewAction('batch')" @next="next">
+   <template #review="{row,hasNext}">
+    <ConnectedReview :key="row.id" :row="row" :draft="draft" :edition="edition"
+     :writable="writable" :busy="busy"
+     :has-next="hasNext" :step-label="stepLabel" @accept="accept(row)" @next="next"
+     @trace="showTrace" @manage="openPanel" @edit="openEdit(row,$event)"/>
    </template>
   </TeacherDesk>
   <Board v-else :key="space.snapshot.snap_id" v-model:kind="kind" :people="view.people" :stat="view.stat"
    :catalog="view.catalog" :concept-stats="view.conceptStats" :edition="edition" :restore="boardSelection"
-   :pending-count="pending.length" step-label="查看评分" @review="review" @next="next"
+   :pending-count="pending.length" :step-label="stepLabel" @review="review" @next="next"
    @inspect="Object.assign(boardSelection,$event)"/>
  </main>
  <ImportPanel v-if="panel&&teacher" :works="works" :work-id="workId" :space="space" :busy="busy"
@@ -251,6 +398,72 @@ onBeforeUnmount(()=>{
    @select="select" @upload="upload" @preview="preview" @start="start" @draft="createDraft()"
    @correct="createDraft(true)" @refresh="refresh" @retry="retry()"
    @snapshot="$event===undefined?latest():select(workId,$event)" @show="showResult"/>
+ <ReviewEditDialog v-if="editSession" :row="editedRow" :draft="draft??editSession.draft"
+  :writable="writable&&editingScope" :busy="busy" :can-adjust="space?.capabilities.can_adjust"
+  :save="saveChange" :reload="reloadEditor" @close="closeEdit"/>
+ <dialog ref="reviewModal" class="dialog" aria-labelledby="review-action-title"
+  @cancel.prevent="closeReviewAction()" @click.self="closeReviewAction()">
+  <div v-if="reviewAction&&draft&&view" class="dialog-body">
+   <div class="between"><h2 id="review-action-title">{{actionTitles[reviewAction.kind]}}</h2>
+    <button class="ic" aria-label="关闭" :disabled="busy" @click="closeReviewAction()"><X/></button></div>
+   <p class="sub">复核稿 {{reviewAction.draftId}} · 修订 {{reviewAction.rev}}</p>
+   <p v-if="reviewAction.kind==='batch'">确认 {{reviewAction.count}} 个未经修改的普通满分或未答项。</p>
+   <p v-else-if="reviewAction.kind==='publish'">班报和个人反馈将同时生效，学生会看到新版。</p>
+   <p v-else-if="reviewAction.kind==='all'">核对班级和个人预览。整稿确认后还需发布，学生才会看到反馈。</p>
+   <p v-else>再次提交原确认请求。</p>
+   <div v-if="reviewAction.kind==='all'||reviewAction.kind==='publish'" class="modal-stats">
+    <b>班级 {{view.stat.total}} / {{view.stat.max}} 分</b><span>已确认 {{view.stat.points-pending.length}} / {{view.stat.points}} 项</span>
+   </div>
+   <details v-if="reviewAction.kind==='all'||reviewAction.kind==='publish'" class="review-preview">
+    <summary>预览本稿个人反馈</summary>
+    <label>选择学生
+     <select v-model="previewDraftStudent" aria-label="选择学生">
+      <option v-for="person in view.people" :key="person.student" :value="person.student">{{person.name}}</option>
+     </select>
+    </label>
+    <template v-if="draftPreview">
+     <p>个人总分 {{draftPreview.stat.total}} / {{draftPreview.stat.max}} 分</p>
+     <ul class="batch-list">
+      <li v-for="item in draftPreview.rows" :key="item.id">
+       <b>{{item.pointId}} · {{item.blank?'未答':item.score+' / '+item.max+' 分'}}</b>
+       <p>{{item.publicBasis}}</p>
+       <p v-if="item.advice">{{item.advice}}</p>
+      </li>
+     </ul>
+    </template>
+   </details>
+   <ul v-if="reviewAction.kind==='all'&&draft.checks.blockers.length" class="batch-list">
+    <li v-for="item in draft.checks.blockers" :key="JSON.stringify([item.sub_id,item.point_id])">
+     <button class="link" :disabled="busy" @click="locateBlocker(item)">{{item.sub_id}} · {{item.point_id}} {{item.reasons.join('、')}}</button>
+    </li>
+   </ul>
+   <p v-if="reviewError" role="alert" class="sub">{{reviewError}}</p>
+   <div class="dialog-actions">
+    <button class="btn outline" :disabled="busy" @click="closeReviewAction()">返回</button>
+    <button class="btn primary" :disabled="busy||!writable||
+      reviewAction.kind==='all'&&draft.checks.blockers.length>0||
+      reviewAction.kind==='publish'&&!draft.checks.can_publish" @click="applyReviewAction">
+      {{busy?'正在提交…':reviewAction.requestId?'重试上次操作':reviewAction.kind==='publish'?'确认发布':actionTitles[reviewAction.kind]}}
+    </button>
+   </div>
+  </div>
+ </dialog>
+ <dialog ref="historyDialog" class="dialog" aria-labelledby="review-history-title" @click.self="historyDialog.close()">
+  <div v-if="current" class="dialog-body">
+   <div class="between"><h2 id="review-history-title">修订记录</h2>
+    <button class="ic" aria-label="关闭" @click="historyDialog.close()"><X/></button></div>
+   <p class="sub">{{current.student}} · {{current.pointId}}</p>
+   <p v-if="!itemHistory.length">该评分项尚无修订。</p>
+   <ul v-else class="review-history">
+    <li v-for="event in itemHistory" :key="event.rev">
+     <b>修订 {{event.rev}} · {{event.before_data.score}} → {{event.after_data.score}} 分</b>
+     <small>{{event.actor_id}} · {{new Date(event.created_at).toLocaleString('zh-CN')}}</small>
+     <p>{{event.reason}}</p>
+     <p>{{event.after_data.public_basis}}</p>
+    </li>
+   </ul>
+  </div>
+ </dialog>
  <dialog ref="trace" class="dialog trace-detail" aria-labelledby="trace-heading" @click.self="trace.close()">
   <div v-if="current" class="dialog-body">
    <div class="between"><h2 id="trace-heading">分析轨迹</h2><button class="ic" aria-label="关闭" @click="trace.close()"><X/></button></div>
@@ -281,6 +494,13 @@ onBeforeUnmount(()=>{
 .empty-icon{width:44px;height:44px;color:var(--blue)}
 .workspace-error{padding:14px 5vw;background:#fff4ef;color:#8a3216;display:flex;align-items:center;gap:15px;justify-content:center;overflow-wrap:anywhere}
 .workspace-error button{flex:none}
+.review-status{padding:10px 5vw;background:var(--pale);color:#153988}
+.review-preview{margin-top:14px;overflow-wrap:anywhere}
+.review-preview summary{cursor:pointer;min-height:44px;align-content:center;color:var(--blue)}
+.review-preview li,.review-history li{padding:8px 0;overflow-wrap:anywhere}
+.review-history small{display:block}
+.batch-list .link{text-align:left;overflow-wrap:anywhere;white-space:normal}
+@media(max-width:900px),(pointer:coarse){.batch-list button,.dialog-actions button{min-height:44px}}
 .row-evidence,.feedback p,.trace-detail p{margin-top:10px;overflow-wrap:anywhere}
 .trace-detail ol{padding-left:22px;line-height:2;overflow-wrap:anywhere}
 @media(max-width:1000px){.account{display:none}.online nav{gap:15px}}

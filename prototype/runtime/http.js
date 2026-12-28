@@ -72,6 +72,7 @@ export function createHttp(fetcher=globalThis.fetch){
     logout:signal=>request('DELETE','/session',undefined,signal),
     get:(path,signal)=>request('GET',path,undefined,signal),
     post:(path,body,signal)=>request('POST',path,JSON.stringify(body),signal),
+    patch:(path,body,signal)=>request('PATCH',path,JSON.stringify(body),signal),
     async importPacket(workId,rawJsonText,requestId,signal){
       // 只检查是否为单个 JSON 值，重序列化会丢失重复字段和数字精度。
       const packet=rawJsonText.replace(/^\uFEFF/,'')
