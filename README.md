@@ -259,6 +259,8 @@ $point.candidate | ConvertTo-Json -Depth 6
 
 在仓库根目录执行 `python -m ops.live_probe --simulate`。探针用 M01 合成材料检查两轮决策、超时、撤回、非法动作和熔断。预期输出为 7 个场景、8 次模拟调用、`live_calls=0`。可通过执行记录核对提示版本、工具观测和调用预算。模型故障时保留程序初判，交教师复核。
 
+`runs` 记录四次独立演练的预算与实际模拟传输次数，依次为 1、2、2、3。前三次分别演练超时、候选通过核验和主动撤回。第四次在内存中从 M01 第 2 题生成四个不同的同类评分点，前三项连续收到非法动作，第四项触发熔断并直接转人工。每项最多请求两次，重新绑定同一运行的同一项也受此限制。
+
 当前仅提供本地模拟传输。D05 授权待定，默认执行或传入 `--live` 均拒绝出站并返回退出码 2。A11 真实调用待验。
 
 ## T09 教师复核
@@ -279,9 +281,9 @@ Invoke-RestMethod "$draftUrl/items/B02/Q1" -Method Patch -WebSession $browser -H
 Invoke-RestMethod "$draftUrl/checks" -WebSession $browser
 ```
 
-重新登录后用 `GET /api/works/W01/drafts/active` 恢复当前稿。用 `POST /api/drafts/{draft_id}/confirmations` 做单项、批量或整稿确认。每次新操作使用新的请求号，重试同一操作沿用原请求号和原请求体。遇到 409 时重新读取当前稿，核对他人修改后再提交。
+重新登录后，`GET /api/works/W01/workspace` 在选定快照有活跃稿时返回 `active_draft` 摘要。用 `GET /api/works/W01/drafts/active` 恢复明细。用 `POST /api/drafts/{draft_id}/confirmations` 做单项、批量或整稿确认，成功响应的 `blockers` 列出该次确认后仍待处理的评分项。每次新操作使用新的请求号，重试同一操作沿用原请求号和原请求体。遇到 409 时重新读取当前稿，核对他人修改后再提交。
 
-仅获改分权限的教师可修改分数，须同时填写公开依据和内部理由。改分或改建议后，本项和整稿需要重新确认。检查接口返回阻塞项，实际发布与学生查询后续由 T10 接入。四页原型仍独立运行。
+对已答失分项，教师可提交 `diagnosis="unknown"` 明确标记无法归因，重开后通过 `diagnosis_unknown` 读取。旧稿可从已有修订事件恢复这一决定。仅获改分权限的教师可改分，须同时填写公开依据和内部理由。实际改分后，响应的 `impact` 按修改前、修改后列出该项分数、学生总分、班级总分和知识点得分。改分或改建议后，本项和整稿需要重新确认。正式发布与学生查询由 T10 接入。四页原型仍独立运行。
 
 ## 原型开发与验证
 

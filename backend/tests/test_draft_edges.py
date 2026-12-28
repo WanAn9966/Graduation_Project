@@ -4,8 +4,8 @@ import pytest
 from sqlalchemy import text
 
 from conftest import logged_in
-from test_drafts import (CREATE, EDIT, TARGET, confirm, draft, item, patch, post, read,
-                         reviewer, run_id, snap)
+from test_drafts import (BLANK, CREATE, EDIT, FULL, TARGET, confirm, draft, headers, item,
+                         patch, post, read, reviewer, run_id, snap)
 
 pytestmark = pytest.mark.postgres
 
@@ -71,6 +71,58 @@ def test_no_process_cannot_support_an_accepted_or_fabricated_diagnosis(teacher, 
     assert read(teacher, draft) == before
 
 
+def test_item_identifiers_alone_do_not_count_as_edits(teacher, draft):
+    before = read(teacher, draft)
+    body = dict(request_id="empty", expected_rev=1, reason="仅指定评分点")
+    assert patch(teacher, draft, body).status_code == 422
+    response = teacher.patch(draft + "/items", json=TARGET | body, headers=headers(teacher))
+    assert response.status_code == 422
+    assert read(teacher, draft) == before
+
+
+def test_preview_preserves_small_losses_as_decimal_strings(reviewer, draft):
+    response = patch(reviewer, draft, EDIT | {"score": "1.99999999"})
+    assert response.status_code == 200
+    report = response.json()["report"]
+    assert report["by_concept"]["K1"]["lost"] == "0.00000001"
+    assert report["by_student"]["B02"]["lost"] == "0.00000001"
+    assert read(reviewer, draft)["report"] == report
+
+
+def test_unknown_without_candidate_survives_reopening_and_retries_until_rescored(reviewer, draft):
+    key = dict(sub_id="B01", point_id="Q2")
+    initial = item(read(reviewer, draft), key)
+    assert initial["candidate"] is None and initial["diagnosis"] is None
+    assert confirm(reviewer, draft, "checked", 1, "single", key).status_code == 200
+    change = dict(request_id="unknown", expected_rev=1, reason="现有过程不足以归因", diagnosis="unknown")
+    response = patch(reviewer, draft, change, key)
+    assert response.status_code == 200 and response.json()["rev"] == 2
+    assert initial["diagnosis_unknown"] is False
+    reopened = read(reviewer, "/api/works/W01/drafts/active")
+    row = item(reopened, key)
+    assert row["diagnosis"] is None and row["diagnosis_unknown"] is True
+    assert row["item_rev"] == 2 and row["ok_rev"] is None
+    event = reopened["events"][-1]
+    assert event["reason"] == change["reason"]
+    assert event["before_data"]["diagnosis_unknown"] is False
+    assert event["after_data"]["diagnosis_unknown"] is True
+    assert patch(reviewer, draft, change, key).json() == response.json()
+    repeat = change | dict(request_id="repeat", expected_rev=2)
+    assert patch(reviewer, draft, repeat, key).json()["rev"] == 2
+    assert read(reviewer, draft) == reopened
+    assert patch(reviewer, draft, EDIT | {"expected_rev": 2}, key).status_code == 200
+    adjusted = item(read(reviewer, draft), key)
+    assert adjusted["diagnosis"] is None and adjusted["diagnosis_unknown"] is False
+
+
+def test_unknown_requires_an_answered_loss(teacher, draft):
+    before = read(teacher, draft)
+    for key in (BLANK, FULL):
+        body = dict(request_id="unknown", expected_rev=1, reason="核对错因", diagnosis="unknown")
+        assert patch(teacher, draft, body, key).status_code == 422
+    assert read(teacher, draft) == before
+
+
 def test_score_change_does_not_retain_incompatible_advice(reviewer, draft):
     assert item(read(reviewer, draft))["advice"]
     response = patch(reviewer, draft, EDIT | {"score": "2"})
@@ -104,7 +156,6 @@ def test_body_identifiers_support_slashes_and_auditable_targets(
         server, teacher, packet_data, db_engine):
     from test_runs import submit
     from test_policy_runs import execute
-    from test_drafts import headers
 
     manifest = server.state.imports["W01"].manifest
     manifest.points[0].point_id = "Q/1"
@@ -138,6 +189,7 @@ def test_teacher_can_revise_only_a_grounded_quote_and_dismiss_the_diagnosis(teac
                                                 diagnosis="unknown")).status_code == 200
     after = read(teacher, draft)
     assert item(after)["diagnosis"] is None and item(after)["candidate"]
+    assert item(after)["diagnosis_unknown"] is True and item(after)["advice"] is None
     assert after["events"][-1]["params"]["diagnosis"] == "unknown"
 
 

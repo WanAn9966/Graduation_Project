@@ -191,7 +191,7 @@ def test_all_points_require_advice_before_final_confirmation(teacher, draft):
     assert read(teacher, draft)["confirmed_rev"] is None
 
 
-def test_advice_edit_invalidates_item_and_whole_draft_only(teacher, draft):
+def test_advice_edit_invalidates_item_and_whole_draft_only(teacher, draft, db_engine):
     rev = 1
     for row in read(teacher, draft)["items"]:
         key = dict(sub_id=row["sub_id"], point_id=row["point_id"])
@@ -207,6 +207,12 @@ def test_advice_edit_invalidates_item_and_whole_draft_only(teacher, draft):
     approved = read(teacher, draft)
     assert approved["state"] == "confirmed" and approved["confirmed_rev"] == rev
     assert read(teacher, draft + "/checks")["can_publish"]
+    with db_engine.begin() as db:
+        db.execute(text("UPDATE assignment SET active_draft_id=NULL WHERE work_id='W01'"))
+    assert not read(teacher, draft + "/checks")["can_publish"]
+    with db_engine.begin() as db:
+        db.execute(text("UPDATE assignment SET active_draft_id=:id WHERE work_id='W01'"),
+                   {"id": int(approved["draft_id"])})
     body = dict(request_id="clarify", expected_rev=rev, reason="给出针对均值的步骤",
                 advice="先计算 2、4、9 的总和，再除以 3。")
     assert patch(teacher, draft, body).status_code == 200
@@ -280,3 +286,70 @@ def test_two_connections_editing_same_revision_only_one_commits(reviewer, draft,
     winner = next(i for i, r in enumerate(responses, 1) if r.status_code == 200)
     assert item(view)["score"] == str(winner)
     assert [e["action"] for e in view["events"]].count("edit") == 1
+
+
+def test_all_command_retries_recheck_snapshot_visibility(reviewer, draft, run_id, db_engine):
+    assert patch(reviewer, draft).status_code == 200
+    assert confirm(reviewer, draft, "checked", 2, "single", TARGET).status_code == 200
+    with db_engine.begin() as db:
+        db.execute(text("UPDATE snapshot SET dataset='eval' WHERE work_id='W01'"))
+    assert reviewer.get(draft).status_code == 404
+    retries = [
+        post(reviewer, CREATE, dict(request_id="create", run_id=run_id)),
+        patch(reviewer, draft),
+        confirm(reviewer, draft, "checked", 2, "single", TARGET),
+    ]
+    assert [response.status_code for response in retries] == [404, 404, 404]
+    assert all("B01" not in response.text for response in retries)
+
+
+@pytest.mark.parametrize("fault", [
+    "diagnosis=jsonb_build_object('private','OTHER_ANSWER')",
+    "score=1, diagnosis=NULL",
+    "item_rev=2",
+])
+def test_inconsistent_item_cannot_be_read_or_confirmed(teacher, draft, db_engine, fault):
+    with db_engine.begin() as db:
+        db.execute(text(f"UPDATE draft_item SET {fault} WHERE sub_id='B02' AND point_id='Q1'"))
+    for response in (teacher.get(draft), teacher.get(draft + "/checks"),
+                     confirm(teacher, draft, "blocked", 1, "single", TARGET)):
+        assert response.status_code == 409
+        assert "OTHER_ANSWER" not in response.text
+
+
+def test_review_workspace_receipts_and_statistics_match_the_selected_snapshot(reviewer, draft):
+    original = read(reviewer, draft)
+    receipt = patch(reviewer, draft).json()
+    assert receipt["item"] == TARGET
+    assert receipt["impact"] == {
+        "concept_id": "K1", "score": ["0", "1"], "student_earned": ["5", "6"],
+        "class_earned": ["18", "19"], "concept_earned": ["8", "9"],
+    }
+    checked = confirm(reviewer, draft, "checked", 2, "single", TARGET).json()
+    assert checked["items"] == [TARGET]
+    assert checked["blockers"] == read(reviewer, draft + "/checks")["blockers"]
+    assert "blockers" not in read(reviewer, draft)["events"][-1]["after_data"]
+    workspace = read(reviewer, "/api/works/W01/workspace?snap_id=" + original["snap_id"])
+    assert workspace["active_draft"] == {
+        "draft_id": original["draft_id"], "run_id": original["run_id"], "rev": 2, "state": "reviewing",
+    }
+    assert patch(reviewer, draft).json() == receipt
+
+
+def test_legacy_unknown_event_survives_advice_edits_until_a_score_change(reviewer, draft, db_engine):
+    decision = dict(request_id="unknown", expected_rev=1, reason="原过程不足以支持该判断",
+                    diagnosis="unknown")
+    assert patch(reviewer, draft, decision).status_code == 200
+    with db_engine.begin() as db:
+        # The previous version saved an explicit dismissal only in the edit event.
+        db.execute(text("UPDATE draft_item SET diagnosis=NULL WHERE sub_id='B02' AND point_id='Q1'"))
+        db.execute(text("""
+            UPDATE review_event SET after_data=after_data-'diagnosis_unknown',
+                before_data=before_data-'diagnosis_unknown' WHERE request_id='unknown'
+        """))
+    assert item(read(reviewer, draft))["diagnosis_unknown"] is True
+    advice = dict(request_id="advise", expected_rev=2, reason="说明练习步骤", advice="先核对加法。")
+    assert patch(reviewer, draft, advice).status_code == 200
+    assert item(read(reviewer, draft))["diagnosis_unknown"] is True
+    assert patch(reviewer, draft, EDIT | {"expected_rev": 3}).status_code == 200
+    assert item(read(reviewer, draft))["diagnosis_unknown"] is False

@@ -7,6 +7,7 @@ from pydantic import BaseModel
 
 from ..domain.imports import parse_command
 from ..services.access import Assignment, require_work, visible_works
+from ..services.drafts import DraftSummary, active_summary
 from ..services.imports import import_batch, matches_work
 from ..services.runs import RunSummary, latest_run
 from ..services.snapshots import SnapshotReceipt, snapshot_summary
@@ -52,10 +53,11 @@ class Workspace(BaseModel):
     work: Assignment
     snapshot: SnapshotReceipt | None
     latest_run: RunSummary | None
+    active_draft: DraftSummary | None = None
     capabilities: dict[str, bool]
 
 
-@router.get("/{work_id}/workspace")
+@router.get("/{work_id}/workspace", response_model_exclude_unset=True)
 def workspace(work_id: str, actor: CurrentActor, db: Database, request: Request,
               snap_id: Annotated[int | None, Query(gt=0, le=2**63 - 1)] = None) -> Workspace:
     work = require_work(actor, work_id, "review", db=db, lock="read")
@@ -64,7 +66,12 @@ def workspace(work_id: str, actor: CurrentActor, db: Database, request: Request,
         raise HTTPException(404, "未找到本作业的快照")
     profile = request.app.state.imports.get(work_id)
     latest = latest_run(db, work_id, int(snapshot.snap_id)) if snapshot is not None else None
-    return Workspace(work=work, snapshot=snapshot, latest_run=latest, capabilities={
+    result = Workspace(work=work, snapshot=snapshot, latest_run=latest, capabilities={
         "can_import": profile is not None and matches_work(profile, work),
         "can_adjust": actor.can_adjust,
     })
+    if snapshot is not None:
+        draft = active_summary(db, work_id, int(snapshot.snap_id))
+        if draft is not None:
+            result.active_draft = draft
+    return result

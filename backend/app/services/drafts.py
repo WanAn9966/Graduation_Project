@@ -26,6 +26,7 @@ Number = Annotated[Id, StringConstraints(pattern=r"^[1-9][0-9]{0,18}$"), Field(m
 Revision = Annotated[int, Field(gt=0, le=2147483647)]
 Note = Annotated[Text, StringConstraints(max_length=4000)]
 Score = Annotated[str, StringConstraints(pattern=r"^[0-9]+(?:\.[0-9]+)?$", max_length=256)]
+UNKNOWN_DIAGNOSIS = {"source": "teacher", "decision": "unknown"}
 
 
 class Form(BaseModel):
@@ -68,7 +69,7 @@ class Change(Request):
 
     @model_validator(mode="after")
     def check_change(self):
-        fields = self.model_fields_set - {"expected_rev", "reason", "request_id"}
+        fields = self.model_fields_set & {"score", "public_basis", "diagnosis", "advice"}
         if not fields or any(k in fields and getattr(self, k) is None for k in ("score", "public_basis")):
             raise ValueError("请填写有效修订内容")
         return self
@@ -128,10 +129,18 @@ def _draft(db, actor, draft_id, *, write=False):
     if work_id is None:
         raise HTTPException(404, "未找到复核稿")
     pointers = _lock_work(db, actor, work_id, write=write)
-    query = "SELECT * FROM draft WHERE draft_id=:did AND work_id=:work"
+    # A receipt may contain the class report. Check its source even on a retry.
+    query = """
+        SELECT d.* FROM draft d JOIN snapshot s ON s.snap_id=d.snap_id AND s.work_id=d.work_id
+        WHERE d.draft_id=:did AND d.work_id=:work AND s.dataset IN ('demo','dev')
+          AND s.manifest->>'class_id'=:class_id
+        FOR SHARE OF s
+    """
     if write:
-        query += " FOR UPDATE"
-    row = db.execute(text(query), dict(did=draft_id, work=work_id)).one()
+        query += " FOR UPDATE OF d"
+    row = db.execute(text(query), dict(did=draft_id, work=work_id, class_id=actor.class_id)).one_or_none()
+    if row is None:
+        raise HTTPException(404, "未找到复核稿")
     return row, pointers
 
 
@@ -171,6 +180,7 @@ def create_draft(actor: Actor, request: CreateDraft, work_id: str, *, db: Connec
     if old is not None:
         if str(old) != request.replace_draft_id:
             raise HTTPException(409, "已有复核稿，替换须核对稿号和修订号")
+        _draft(db, actor, old, write=True)
         archived = db.execute(text("""
             UPDATE draft SET state='archived', confirmed_rev=NULL
             WHERE draft_id=:old AND rev=:rev AND state IN ('reviewing','confirmed')
@@ -213,6 +223,56 @@ def current_review(actor, work_id, snap_id, *, db):
     return read_draft(actor, did, db=db)
 
 
+class DraftSummary(BaseModel):
+    draft_id: str
+    run_id: str
+    rev: int
+    state: str
+
+
+def active_summary(db: Connection, work_id: str, snap_id: int) -> DraftSummary | None:
+    """The workspace has already authorized and locked the selected snapshot's assignment."""
+    row = db.execute(text("""
+        SELECT CAST(d.draft_id AS text) AS draft_id, CAST(d.run_id AS text) AS run_id, d.rev, d.state
+        FROM assignment a JOIN draft d ON d.draft_id=a.active_draft_id AND d.work_id=a.work_id
+        WHERE a.work_id=:work AND d.snap_id=:snap AND d.state IN ('reviewing','confirmed')
+    """), dict(work=work_id, snap=snap_id)).mappings().one_or_none()
+    return DraftSummary(**row) if row else None
+
+
+def _verify_item(draft, item, mark):
+    if item.item_rev > draft.rev or (not item.ever_adjusted and item.score != Decimal(mark["score"])):
+        raise HTTPException(409, "评分项的修订或分数与原判不一致")
+    if item.diagnosis is None:
+        return
+    if mark["status"] != "answered" or item.score >= Decimal(mark["max_score"]):
+        raise HTTPException(409, "满分或未答项不能有错因")
+    if item.diagnosis == UNKNOWN_DIAGNOSIS:
+        return
+    candidate = mark["candidate"]
+    if candidate is not None:
+        if item.diagnosis == candidate and not item.ever_adjusted:
+            return
+        if item.diagnosis == dict(source="teacher", category=candidate["category"],
+                                  evidence=candidate["evidence"]):
+            return
+    raise HTTPException(409, "复核稿的错因与本项证据不一致")
+
+
+def _legacy_dismissals(db, draft_id):
+    # Before the explicit marker, only an edit event distinguished a dismissal from no decision.
+    rows = db.execute(text("""
+        SELECT DISTINCT ON (params->>'sub_id', params->>'point_id')
+               params->>'sub_id', params->>'point_id', params->>'diagnosis' AS decision,
+               after_data ? 'diagnosis_unknown' AS has_marker
+        FROM review_event
+        WHERE draft_id=:did AND action='edit'
+          AND (params ? 'diagnosis' OR before_data->>'score' IS DISTINCT FROM after_data->>'score')
+        ORDER BY params->>'sub_id', params->>'point_id', event_id DESC
+    """), dict(did=draft_id))
+    return {(sub, point) for sub, point, decision, marker in rows if decision == "unknown" and not marker}
+
+
 def _read_items(db, actor, row):
     source = _source(db, actor, row.run_id, row.work_id)
     batch = load_snapshot(db, row.work_id, row.snap_id)
@@ -221,17 +281,23 @@ def _read_items(db, actor, row):
         FROM draft_item WHERE draft_id=:did
     """), dict(did=row.draft_id))
     stored = {(r.sub_id, r.point_id): r for r in records}
+    legacy = _legacy_dismissals(db, row.draft_id) if row.rev > 1 else set()
     items = {}
     for mark in source["marks"]:
         key = mark["sub_id"], mark["point_id"]
         if key not in stored:
             raise HTTPException(409, "复核清单缺少评分项")
         r = stored[key]
+        _verify_item(row, r, mark)
         answer = batch.answers[key]
         point = batch.points[key[1]]
+        unknown = r.diagnosis == UNKNOWN_DIAGNOSIS or (
+            r.diagnosis is None and key in legacy and answer.status == "answered" and r.score < point.max_score
+        )
         items[key] = dict(mark, initial_score=mark["score"], raw_value=answer.raw_value,
                           process=answer.process, standard=point.standard_raw, prompt=point.prompt) | dict(
-            score=format(r.score, "f"), public_basis=r.public_basis, diagnosis=r.diagnosis,
+            score=format(r.score, "f"), public_basis=r.public_basis,
+            diagnosis=None if unknown else r.diagnosis, diagnosis_unknown=unknown,
             advice=r.advice, ever_adjusted=r.ever_adjusted, item_rev=r.item_rev, ok_rev=r.ok_rev)
     if items.keys() != stored.keys():
         raise HTTPException(409, "复核清单超出快照")
@@ -245,7 +311,8 @@ def _report(batch, items):
         result = summarize(batch, marks)
     except ScoreFault:
         raise HTTPException(409, "稿件明细无法复算，请核对快照") from None
-    return jsonable_encoder(asdict(result), sqlalchemy_safe=False, custom_encoder={Decimal: str})
+    return jsonable_encoder(asdict(result), sqlalchemy_safe=False,
+                            custom_encoder={Decimal: lambda d: format(d, "f")})
 
 
 def _checks(draft, items):
@@ -264,10 +331,12 @@ def _checks(draft, items):
 
 
 def read_draft(actor, draft_id, *, db, checks=False):
-    row, _ = _draft(db, actor, draft_id)
+    row, pointers = _draft(db, actor, draft_id)
     batch, items = _read_items(db, actor, row)
     report = _report(batch, items)
     status = _checks(row, items)
+    if pointers.active_draft_id != row.draft_id or pointers.current_release_id != row.base_draft_id:
+        status["can_publish"] = False
     if checks:
         return status
     events = db.execute(text("""
@@ -302,10 +371,15 @@ def _patch(actor, item, changes):
             if (not changes.get("public_basis")
                     or changes["public_basis"].strip() == item["public_basis"].strip()):
                 raise HTTPException(422, "改分需要更新公开评分依据")
-            updated.update(score=format(value, "f"), ever_adjusted=True)
+            updated.update(score=format(value, "f"), ever_adjusted=True, diagnosis_unknown=False)
             updated["diagnosis"] = updated["advice"] = None
     if "diagnosis" in changes:
         diagnosis = changes["diagnosis"]
+        if diagnosis is not None and (
+            item["status"] != "answered" or Decimal(updated["score"]) >= Decimal(item["max_score"])
+        ):
+            raise HTTPException(422, "仅已答失分项可标记错因或无法归因")
+        updated["diagnosis_unknown"] = diagnosis == "unknown"
         if diagnosis == "accept":
             if not item["candidate"] or updated["ever_adjusted"]:
                 raise HTTPException(422, "当前作答没有可采纳的依据")
@@ -313,17 +387,14 @@ def _patch(actor, item, changes):
         elif isinstance(diagnosis, dict):
             candidate = item["candidate"]
             if (candidate is None or candidate["category"] != diagnosis["category"]
-                    or candidate["evidence"]["quote"] != diagnosis["quote"]
-                    or Decimal(updated["score"]) == Decimal(item["max_score"])):
-                raise HTTPException(422, "修订须与本项核实的类别、原句及失分状态相符")
+                    or candidate["evidence"]["quote"] != diagnosis["quote"]):
+                raise HTTPException(422, "修订须与本项核实的类别及原句相符")
             updated["diagnosis"] = dict(source="teacher", category=diagnosis["category"],
                                          evidence=candidate["evidence"])
         else:
             updated["diagnosis"] = None
         if updated["diagnosis"] is None and item["diagnosis"] is not None:
             updated["advice"] = None
-    if Decimal(updated["score"]) == Decimal(item["max_score"]):
-        updated["diagnosis"] = None
     for key in ("public_basis", "advice"):
         if key in changes:
             updated[key] = changes[key]
@@ -340,16 +411,18 @@ def edit_item(actor, draft_id, key, request: Change, *, db):
         raise HTTPException(404, "未找到评分点")
     item = items[key]
     changed = _patch(actor, item, params)
-    fields = ("score", "public_basis", "diagnosis", "advice", "ever_adjusted")
+    previous_report = _report(batch, items) if changed["score"] != item["score"] else None
+    fields = ("score", "public_basis", "diagnosis", "diagnosis_unknown", "advice", "ever_adjusted")
     before, after = ({k: v[k] for k in fields} for v in (item, changed))
     if before != after:
         rev = row.rev + 1
+        diagnosis = UNKNOWN_DIAGNOSIS if after["diagnosis_unknown"] else after["diagnosis"]
         db.execute(text("""
             UPDATE draft_item SET score=:score, public_basis=:public_basis, diagnosis=:diagnosis,
                 advice=:advice, ever_adjusted=:ever_adjusted, item_rev=:rev, ok_rev=NULL
             WHERE draft_id=:draft AND sub_id=:sub AND point_id=:point
         """), dict(**after, draft=draft_id, sub=key[0], point=key[1], rev=rev)
-            | {"diagnosis": Jsonb(after["diagnosis"]) if after["diagnosis"] is not None else None})
+            | {"diagnosis": Jsonb(diagnosis) if diagnosis is not None else None})
         db.execute(text("""
             UPDATE draft SET state='reviewing', rev=:rev, confirmed_rev=NULL WHERE draft_id=:draft
         """), dict(draft=draft_id, rev=rev))
@@ -358,9 +431,20 @@ def edit_item(actor, draft_id, key, request: Change, *, db):
                before=before, after=after, reason=request.reason)
     else:
         rev = row.rev
-    result = dict(draft_id=str(draft_id), rev=rev, report=_report(batch, items),
+    report = _report(batch, items)
+    result = dict(draft_id=str(draft_id), rev=rev, report=report,
+                  item=dict(sub_id=key[0], point_id=key[1]), impact=None,
                   item_rev=rev if before != after else item["item_rev"],
                   ok_rev=None if before != after else item["ok_rev"])
+    if previous_report is not None:
+        concept = batch.points[key[1]].concept_id
+        reports = (previous_report, report)
+        result["impact"] = dict(
+            concept_id=concept, score=[before["score"], after["score"]],
+            student_earned=[r["by_student"][key[0]]["earned"] for r in reports],
+            class_earned=[r["earned"] for r in reports],
+            concept_earned=[r["by_concept"][concept]["earned"] for r in reports],
+        )
     cmd.record(db, 200, result)
     return result
 
@@ -396,10 +480,14 @@ def confirm(actor, draft_id, request: Confirmation, *, db):
             UPDATE draft_item SET ok_rev=item_rev
             WHERE draft_id=:draft AND sub_id=:sub AND point_id=:point
         """), [dict(draft=draft_id, sub=sub, point=pid) for sub, pid in keys])
+        for key in keys:
+            items[key]["ok_rev"] = items[key]["item_rev"]
+        checks = _checks(row, items)
         rev = row.confirmed_rev
     receipt = dict(draft_id=str(draft_id), state="confirmed" if rev else "reviewing",
                    rev=row.rev, confirmed_rev=rev,
                    items=[dict(sub_id=sub, point_id=pid) for sub, pid in keys])
     _event(db, cmd, params, draft_id, row.rev, after=receipt)
+    receipt["blockers"] = checks["blockers"]
     cmd.record(db, 200, receipt)
     return receipt
